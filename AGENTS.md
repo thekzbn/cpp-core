@@ -30,7 +30,7 @@ This project adheres to the official **Quing** brand style guide (`slate` design
   - Non-essential motion uses `cubic-bezier(0.57, -0.01, 0.21, 0.89)` with duration `0.5s`, removed under `prefers-reduced-motion`.
 - Links are colored `--end` and never underlined.
 - Custom theme-based scrollbars matching active contrast tokens.
-- Native File System Access API and companion server for direct local project folder synchronization without downloads folder redirection.
+- Native File System Access API and companion server for direct local project folder synchronization without downloads folder redirection; server-side VS Code writes are canonically confined inside the authorized `~/cpp_projects` root (`QUING_WORKSPACE_ROOT`), block symlink traversal and silent overwrites, and invoke VS Code with `shell: false`.
 - No label, badge, or eyebrow above headings (per `/think` skill precedence).
 - Beginner-first explanations with clear transitional notes for learners coming from a C background.
 

@@ -6,7 +6,7 @@
     JSON.parse(localStorage.getItem("cpp_completed_lessons") || "[]")
   );
   var workspaceRoot =
-    localStorage.getItem("cpp_workspace_root") || "C:\\cpp_projects";
+    localStorage.getItem("cpp_workspace_root") || "";
   var directoryHandle = null;
   var currentLessonIndex = 0;
 

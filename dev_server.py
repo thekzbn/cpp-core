@@ -11,6 +11,7 @@ import re
 import sys
 import hmac
 import json
+import stat
 import time
 import shutil
 import atexit
@@ -49,6 +50,97 @@ API_TOKEN = _env_token if re.fullmatch(r"[A-Za-z0-9_-]{32,128}", _env_token) els
 
 MAX_PAYLOAD_SIZE = 512 * 1024  # 512 KB
 MAX_OUTPUT_BUFFER = 512 * 1024  # 512 KB
+
+def normalize_fs_path(p):
+    abs_p = os.path.abspath(p)
+    return abs_p.lower() if os.name == "nt" else abs_p
+
+def is_path_inside_base(candidate_path, base_path):
+    norm_cand = normalize_fs_path(candidate_path)
+    norm_base = normalize_fs_path(base_path)
+    return norm_cand == norm_base or norm_cand.startswith(norm_base + os.sep)
+
+def is_reparse_or_symlink(p):
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(file_attrs & reparse_flag)
+
+def get_trusted_workspace_root():
+    configured = os.environ.get("QUING_WORKSPACE_ROOT", "").strip()
+    root_candidate = os.path.abspath(configured) if configured else os.path.join(os.path.expanduser("~"), "cpp_projects")
+    os.makedirs(root_candidate, exist_ok=True)
+    if is_reparse_or_symlink(root_candidate) or not os.path.isdir(root_candidate):
+        raise RuntimeError("Trusted workspace root cannot be a symbolic link or non-directory.")
+    real_root = os.path.realpath(root_candidate)
+    if normalize_fs_path(real_root) != normalize_fs_path(root_candidate):
+        raise RuntimeError("Trusted workspace root cannot traverse symbolic links or junctions.")
+    return real_root
+
+TRUSTED_WORKSPACE_ROOT = get_trusted_workspace_root()
+
+def resolve_safe_workspace_target(requested_root, raw_file_name):
+    if not isinstance(raw_file_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.(?:cpp|h|hpp)", raw_file_name):
+        return (400, None, "Invalid filename: only safe .cpp, .h, or .hpp filenames are permitted.")
+
+    if not requested_root:
+        resolved_dir = TRUSTED_WORKSPACE_ROOT
+    else:
+        if not isinstance(requested_root, str) or re.search(r"[\x00-\x1f\"'`;|&$<>?*]", requested_root):
+            return (400, None, "Invalid workspace path: disallowed characters.")
+        resolved_dir = os.path.abspath(requested_root) if os.path.isabs(requested_root) else os.path.abspath(os.path.join(TRUSTED_WORKSPACE_ROOT, requested_root))
+        if not is_path_inside_base(resolved_dir, TRUSTED_WORKSPACE_ROOT):
+            return (403, None, "Forbidden: Workspace path must reside inside the authorized projects root (set QUING_WORKSPACE_ROOT to change it).")
+
+    rel_dir = os.path.relpath(resolved_dir, TRUSTED_WORKSPACE_ROOT)
+    segments = [] if rel_dir == "." else [s for s in rel_dir.split(os.sep) if s]
+    cursor = TRUSTED_WORKSPACE_ROOT
+    for seg in segments:
+        if seg in (".", ".."):
+            return (400, None, "Invalid workspace path segment.")
+        cursor = os.path.join(cursor, seg)
+        if os.path.lexists(cursor):
+            if is_reparse_or_symlink(cursor) or not os.path.isdir(cursor):
+                return (403, None, "Forbidden: Symbolic links and non-directory workspace segments are not allowed.")
+            real_cursor = os.path.realpath(cursor)
+            if not is_path_inside_base(real_cursor, TRUSTED_WORKSPACE_ROOT) or normalize_fs_path(real_cursor) != normalize_fs_path(cursor):
+                return (403, None, "Forbidden: Workspace directory resolves outside the authorized root.")
+
+    os.makedirs(resolved_dir, exist_ok=True)
+    real_dir = os.path.realpath(resolved_dir)
+    if not is_path_inside_base(real_dir, TRUSTED_WORKSPACE_ROOT):
+        return (403, None, "Forbidden: Resolved workspace directory is outside the authorized root.")
+
+    return (200, os.path.join(real_dir, raw_file_name), None)
+
+def detect_vscode():
+    if os.name == "nt":
+        candidates = [
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Microsoft VS Code", "Code.exe"),
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Microsoft VS Code", "Code.exe"),
+            os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Microsoft VS Code", "Code.exe")
+        ]
+        for exe in candidates:
+            if exe and os.path.isfile(exe):
+                return {"installed": True, "exePath": exe, "version": "Installed (Local)"}
+        which_code = shutil.which("code")
+        if which_code:
+            maybe_exe = os.path.abspath(os.path.join(os.path.dirname(which_code), "..", "Code.exe"))
+            if os.path.isfile(maybe_exe):
+                return {"installed": True, "exePath": maybe_exe, "version": "Installed"}
+            if which_code.lower().endswith(".exe") and os.path.isfile(which_code):
+                return {"installed": True, "exePath": which_code, "version": "Installed"}
+        return {"installed": False, "exePath": None, "version": None}
+
+    which_code = shutil.which("code")
+    if which_code:
+        return {"installed": True, "exePath": which_code, "version": "Installed"}
+    return {"installed": False, "exePath": None, "version": None}
 
 _runtime_token_file = None
 
@@ -254,7 +346,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
             if not self.require_auth():
                 return
             compiler_info = detect_compiler()
-            vscode_cmd = shutil.which("code")
+            vscode_info = detect_vscode()
             self.send_json(200, {
                 "server": {"online": True, "port": BOUND_PORT},
                 "compiler": {
@@ -263,8 +355,8 @@ class CompanionHandler(SimpleHTTPRequestHandler):
                     "isPortable": compiler_info["isPortable"]
                 } if compiler_info else None,
                 "vscode": {
-                    "installed": bool(vscode_cmd),
-                    "version": "Installed" if vscode_cmd else None
+                    "installed": vscode_info["installed"],
+                    "version": vscode_info["version"]
                 },
                 "winget": False
             })
@@ -442,44 +534,70 @@ class CompanionHandler(SimpleHTTPRequestHandler):
         if req_path == "/api/open-vscode":
             try:
                 data = json.loads(post_body.decode("utf-8"))
-                root_dir = data.get("rootDir", "").strip()
-                raw_file_name = data.get("fileName", "main.cpp").strip()
-                code_content = data.get("code", "")
+                root_dir = (data.get("rootDir") or "").strip() if isinstance(data.get("rootDir"), str) else ""
+                raw_file_name = (data.get("fileName") or "main.cpp").strip() if isinstance(data.get("fileName"), str) else ""
+                code_content = data.get("code", "") if isinstance(data.get("code"), str) else ""
+                overwrite = data.get("overwrite") is True
 
-                file_name = os.path.basename(raw_file_name)
-                if not file_name or file_name in [".", ".."] or file_name != raw_file_name:
-                    self.send_json(400, {"success": False, "error": "Invalid filename: path traversal sequences are not permitted."})
+                status_code, target_path, err_msg = resolve_safe_workspace_target(root_dir, raw_file_name)
+                if status_code != 200:
+                    self.send_json(status_code, {"success": False, "error": err_msg})
                     return
 
-                if not root_dir:
-                    root_dir = os.path.join(os.path.expanduser("~"), "cpp_projects")
+                if os.path.lexists(target_path):
+                    if is_reparse_or_symlink(target_path) or not os.path.isfile(target_path):
+                        self.send_json(403, {"success": False, "error": "Forbidden: Target path is not a regular file."})
+                        return
+                    if not overwrite:
+                        self.send_json(409, {
+                            "success": False,
+                            "exists": True,
+                            "targetPath": target_path,
+                            "error": "File already exists. Confirm overwrite before replacing."
+                        })
+                        return
 
-                resolved_root = os.path.abspath(root_dir)
-                target_path = os.path.abspath(os.path.join(resolved_root, file_name))
-                expected_dir = os.path.dirname(target_path)
-                if expected_dir != resolved_root:
-                    self.send_json(400, {"success": False, "error": "Target file path is outside the designated root directory."})
+                if overwrite:
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                else:
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                try:
+                    fd = os.open(target_path, flags, 0o644)
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        f.write(code_content)
+                except FileExistsError:
+                    self.send_json(409, {
+                        "success": False,
+                        "exists": True,
+                        "targetPath": target_path,
+                        "error": "File already exists. Confirm overwrite before replacing."
+                    })
                     return
-
-                os.makedirs(resolved_root, exist_ok=True)
-                with open(target_path, "w", encoding="utf-8") as f:
-                    f.write(code_content)
 
                 vscode_launched = False
-                try:
-                    if sys.platform == "win32":
-                        subprocess.Popen(f'code "{target_path}"', shell=True)
-                    else:
-                        subprocess.Popen(["code", target_path])
-                    vscode_launched = True
-                except Exception:
-                    vscode_launched = False
+                vscode_info = detect_vscode()
+                if vscode_info.get("installed") and vscode_info.get("exePath"):
+                    try:
+                        subprocess.Popen(
+                            [vscode_info["exePath"], target_path],
+                            shell=False,
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL
+                        )
+                        vscode_launched = True
+                    except Exception:
+                        vscode_launched = False
 
                 self.send_json(200, {
                     "success": True,
                     "targetPath": target_path,
                     "vscodeLaunched": vscode_launched,
-                    "message": f"Successfully created {target_path} and triggered VS Code."
+                    "message": (
+                        f"Saved to {target_path} and opened in VS Code."
+                        if vscode_launched
+                        else f"Saved to {target_path}, but VS Code could not be launched automatically."
+                    )
                 })
                 return
             except Exception as e:

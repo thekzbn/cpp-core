@@ -6,7 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
-const { exec, spawn } = require("child_process");
+const { exec, execFile, spawn } = require("child_process");
 
 const rawPort = process.env.QUING_PORT;
 const parsedPort = rawPort !== undefined ? Number.parseInt(rawPort, 10) : 8000;
@@ -35,6 +35,87 @@ const API_TOKEN = /^[A-Za-z0-9_-]{32,128}$/.test(envToken)
 
 const MAX_PAYLOAD_SIZE = 512 * 1024; // 512 KB
 const MAX_OUTPUT_BUFFER = 512 * 1024; // 512 KB
+
+function normalizeFsPath(p) {
+  return process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+}
+
+function isPathInsideBase(candidatePath, basePath) {
+  const normCandidate = normalizeFsPath(candidatePath);
+  const normBase = normalizeFsPath(basePath);
+  return normCandidate === normBase || normCandidate.startsWith(normBase + path.sep);
+}
+
+function getTrustedWorkspaceRoot() {
+  const configured = (process.env.QUING_WORKSPACE_ROOT || "").trim();
+  const rootCandidate = configured ? path.resolve(configured) : path.join(os.homedir(), "cpp_projects");
+  fs.mkdirSync(rootCandidate, { recursive: true });
+  const stat = fs.lstatSync(rootCandidate);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error("Trusted workspace root cannot be a symbolic link.");
+  }
+  const realRoot = fs.realpathSync(rootCandidate);
+  if (normalizeFsPath(realRoot) !== normalizeFsPath(rootCandidate)) {
+    throw new Error("Trusted workspace root cannot traverse symbolic links or junctions.");
+  }
+  return realRoot;
+}
+
+const TRUSTED_WORKSPACE_ROOT = getTrustedWorkspaceRoot();
+
+function resolveSafeWorkspaceTarget(requestedRoot, rawFileName) {
+  if (typeof rawFileName !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.(?:cpp|h|hpp)$/.test(rawFileName)) {
+    return { status: 400, error: "Invalid filename: only safe .cpp, .h, or .hpp filenames are permitted." };
+  }
+
+  let resolvedDir;
+  if (!requestedRoot) {
+    resolvedDir = TRUSTED_WORKSPACE_ROOT;
+  } else {
+    if (typeof requestedRoot !== "string" || /[\x00-\x1f"'`;|&$<>?*]/.test(requestedRoot)) {
+      return { status: 400, error: "Invalid workspace path: disallowed characters." };
+    }
+    resolvedDir = path.isAbsolute(requestedRoot)
+      ? path.resolve(requestedRoot)
+      : path.resolve(TRUSTED_WORKSPACE_ROOT, requestedRoot);
+
+    if (!isPathInsideBase(resolvedDir, TRUSTED_WORKSPACE_ROOT)) {
+      return {
+        status: 403,
+        error: "Forbidden: Workspace path must reside inside the authorized projects root (set QUING_WORKSPACE_ROOT to change it)."
+      };
+    }
+  }
+
+  const relativeDir = path.relative(TRUSTED_WORKSPACE_ROOT, resolvedDir);
+  const segments = relativeDir ? relativeDir.split(path.sep).filter(Boolean) : [];
+  let cursor = TRUSTED_WORKSPACE_ROOT;
+  for (const seg of segments) {
+    if (seg === "." || seg === "..") {
+      return { status: 400, error: "Invalid workspace path segment." };
+    }
+    cursor = path.join(cursor, seg);
+    if (fs.existsSync(cursor)) {
+      const st = fs.lstatSync(cursor);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return { status: 403, error: "Forbidden: Symbolic links and non-directory workspace segments are not allowed." };
+      }
+      const realCursor = fs.realpathSync(cursor);
+      if (!isPathInsideBase(realCursor, TRUSTED_WORKSPACE_ROOT) || normalizeFsPath(realCursor) !== normalizeFsPath(cursor)) {
+        return { status: 403, error: "Forbidden: Workspace directory resolves outside the authorized root." };
+      }
+    }
+  }
+
+  fs.mkdirSync(resolvedDir, { recursive: true });
+  const realDir = fs.realpathSync(resolvedDir);
+  if (!isPathInsideBase(realDir, TRUSTED_WORKSPACE_ROOT)) {
+    return { status: 403, error: "Forbidden: Resolved workspace directory is outside the authorized root." };
+  }
+
+  const targetPath = path.join(realDir, rawFileName);
+  return { status: 200, targetPath, realDir, fileName: rawFileName };
+}
 
 function isLoopbackRemoteAddress(addr) {
   if (!addr) return false;
@@ -160,32 +241,50 @@ const MIME_TYPES = {
 
 // Check if winget is available
 function checkWinget(callback) {
-  exec("winget --version", (err, stdout) => {
+  execFile("winget", ["--version"], { shell: false, timeout: 3000 }, (err, stdout) => {
     callback(!err && stdout && stdout.trim().length > 0);
   });
 }
 
-// Detect VS Code installation
+// Detect VS Code installation (resolve direct executable so shell is never needed)
 function detectVsCode(callback) {
-  exec("code --version", (err, stdout) => {
-    if (!err && stdout) {
-      const line = stdout.trim().split("\n")[0];
-      return callback({ installed: true, cmd: "code", version: line });
-    }
-
-    const candidatePaths = [
-      path.join(process.env.LOCALAPPDATA || "", "Programs", "Microsoft VS Code", "bin", "code.cmd"),
-      path.join(process.env.ProgramFiles || "C:\\Program Files", "Microsoft VS Code", "bin", "code.cmd"),
-      path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Microsoft VS Code", "bin", "code.cmd"),
-      path.join(process.env.LOCALAPPDATA || "", "Programs", "Microsoft VS Code", "Code.exe")
+  if (process.platform === "win32") {
+    const candidateExes = [
+      path.join(process.env.LOCALAPPDATA || "", "Programs", "Microsoft VS Code", "Code.exe"),
+      path.join(process.env.ProgramFiles || "C:\\Program Files", "Microsoft VS Code", "Code.exe"),
+      path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Microsoft VS Code", "Code.exe")
     ];
 
-    for (const p of candidatePaths) {
-      if (fs.existsSync(p)) {
-        return callback({ installed: true, cmd: `"${p}"`, path: p, version: "Installed (Local)" });
+    for (const exe of candidateExes) {
+      if (exe && fs.existsSync(exe)) {
+        return callback({ installed: true, exePath: exe, version: "Installed (Local)" });
       }
     }
-    callback({ installed: false, cmd: null, version: null });
+
+    execFile("where.exe", ["code"], { shell: false, timeout: 3000 }, (err, stdout) => {
+      if (!err && stdout) {
+        const lines = stdout.trim().split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        for (const loc of lines) {
+          const maybeExe = path.resolve(path.dirname(loc), "..", "Code.exe");
+          if (fs.existsSync(maybeExe)) {
+            return callback({ installed: true, exePath: maybeExe, version: "Installed" });
+          }
+          if (loc.toLowerCase().endsWith(".exe") && fs.existsSync(loc)) {
+            return callback({ installed: true, exePath: loc, version: "Installed" });
+          }
+        }
+      }
+      callback({ installed: false, exePath: null, version: null });
+    });
+    return;
+  }
+
+  execFile("code", ["--version"], { shell: false, timeout: 3000 }, (err, stdout) => {
+    if (!err && stdout) {
+      const line = stdout.trim().split("\n")[0];
+      return callback({ installed: true, exePath: "code", version: line });
+    }
+    callback({ installed: false, exePath: null, version: null });
   });
 }
 
@@ -646,51 +745,73 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // API Endpoint: Open in VS Code (Authenticated)
+  // API Endpoint: Open in VS Code (Authenticated, shell-free, trusted workspace containment)
   if (req.method === "POST" && reqPathOnly === "/api/open-vscode") {
     if (!requireAuth(req, res)) return;
     readJsonBody(req, res, (err, data) => {
       if (err) return;
       try {
-        let rootDir = (data.rootDir || "").trim();
-        const rawFileName = (data.fileName || "main.cpp").trim();
-        const codeContent = data.code || "";
+        const rootDir = typeof data.rootDir === "string" ? data.rootDir.trim() : "";
+        const rawFileName = typeof data.fileName === "string" ? data.fileName.trim() : "main.cpp";
+        const codeContent = typeof data.code === "string" ? data.code : "";
+        const overwrite = data.overwrite === true;
 
-        // Enforce strict basename without path traversal sequences
-        const fileName = path.basename(rawFileName);
-        if (!fileName || fileName === "." || fileName === ".." || fileName !== rawFileName) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ success: false, error: "Invalid filename: path traversal sequences are not permitted." }));
+        const resolved = resolveSafeWorkspaceTarget(rootDir, rawFileName);
+        if (resolved.status !== 200) {
+          res.writeHead(resolved.status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ success: false, error: resolved.error }));
           return;
         }
 
-        if (!rootDir) {
-          const homeDir = process.env.USERPROFILE || process.env.HOME || "C:\\";
-          rootDir = path.join(homeDir, "cpp_projects");
+        const targetPath = resolved.targetPath;
+
+        if (fs.existsSync(targetPath)) {
+          const existingStat = fs.lstatSync(targetPath);
+          if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+            res.writeHead(403, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ success: false, error: "Forbidden: Target path is not a regular file." }));
+            return;
+          }
+          if (!overwrite) {
+            res.writeHead(409, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+              success: false,
+              exists: true,
+              targetPath: targetPath,
+              error: "File already exists. Confirm overwrite before replacing."
+            }));
+            return;
+          }
         }
 
-        const resolvedRoot = path.resolve(rootDir);
-        const targetPath = path.resolve(resolvedRoot, fileName);
+        const flags = overwrite
+          ? (fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0))
+          : (fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
 
-        // Strict containment check: targetPath must reside directly within resolvedRoot
-        const expectedDir = path.dirname(targetPath);
-        if (expectedDir !== resolvedRoot) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ success: false, error: "Target file path is outside the designated root directory." }));
-          return;
+        const fd = fs.openSync(targetPath, flags, 0o644);
+        try {
+          fs.writeFileSync(fd, codeContent, "utf-8");
+        } finally {
+          fs.closeSync(fd);
         }
 
-        // Ensure target directory exists
-        fs.mkdirSync(resolvedRoot, { recursive: true });
-
-        // Write source file to disk
-        fs.writeFileSync(targetPath, codeContent, "utf-8");
-
-        // Launch VS Code using detected command or system fallback
+        // Launch VS Code using argument array and shell: false
         detectVsCode((vscodeInfo) => {
-          const cmd = vscodeInfo.cmd || "code";
-          exec(`${cmd} "${targetPath}"`, (err) => {
-            const vscodeLaunched = !err;
+          if (!vscodeInfo || !vscodeInfo.installed || !vscodeInfo.exePath) {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+              success: true,
+              targetPath: targetPath,
+              vscodeLaunched: false,
+              message: `Saved to ${targetPath}, but VS Code could not be launched automatically.`
+            }));
+            return;
+          }
+
+          let responded = false;
+          const finish = (vscodeLaunched) => {
+            if (responded) return;
+            responded = true;
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify({
               success: true,
@@ -700,9 +821,30 @@ const server = http.createServer((req, res) => {
                 ? `Saved to ${targetPath} and opened in VS Code.`
                 : `Saved to ${targetPath}, but VS Code could not be launched automatically.`
             }));
-          });
+          };
+
+          try {
+            const child = spawn(vscodeInfo.exePath, [targetPath], {
+              shell: false,
+              detached: true,
+              stdio: "ignore",
+              windowsHide: true
+            });
+            child.on("spawn", () => {
+              try { child.unref(); } catch (_) {}
+              finish(true);
+            });
+            child.on("error", () => finish(false));
+          } catch (_) {
+            finish(false);
+          }
         });
       } catch (err) {
+        if (err && err.code === "EEXIST") {
+          res.writeHead(409, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ success: false, exists: true, error: "File already exists. Confirm overwrite before replacing." }));
+          return;
+        }
         res.writeHead(500, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ success: false, error: err.message }));
       }

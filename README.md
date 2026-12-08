@@ -42,7 +42,7 @@ Additional features include:
 - Interactive standard input support (`std::cin` & `std::getline`) in the browser simulator, including stream buffer clearing with `cin.ignore()`.
 - Fill-in-the-blank code drills based on real C++ templates, with immediate validation.
 - Multiple-choice quizzes with explanations at the end of each lesson.
-- A local workspace folder configured through the **Workspace** button in the navigation bar, with an **Open in VS Code** option for lesson files.
+- A local workspace folder configured through the **Workspace** button in the navigation bar, with an **Open in VS Code** option that writes safe `.cpp`/`.h`/`.hpp` files strictly inside the authorized `~/cpp_projects` root (or `QUING_WORKSPACE_ROOT`), prompts before overwriting existing files, and launches VS Code without invoking a shell.
 - Self-contained Windows launcher that bundles the app, companion server, and Node.js runtime; it can run from any folder without adjacent project files. The release launcher is currently unsigned.
 - In-app 1-click toolchain setup for portable GCC (`w64devkit` ~35MB), LLVM Clang, and VS Code.
 - Direct `.cpp` export for any lesson.

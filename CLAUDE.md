@@ -20,7 +20,7 @@ Guidelines for developing and maintaining the Quing learn (`learn.quing`) C++ In
   - Max readable content width: 42.5rem.
 - Motion: Base duration 0.5s with cubic-bezier(0.57, -0.01, 0.21, 0.89); disabled under prefers-reduced-motion.
 - Custom theme-based scrollbars matching active contrast tokens.
-- Native File System Access API and companion server for direct local project folder synchronization without downloads folder redirection.
+- Native File System Access API and companion server for direct local project folder synchronization without downloads folder redirection; server-side VS Code sync confines writes inside `~/cpp_projects` (`QUING_WORKSPACE_ROOT`), blocks symlinks and silent overwrites, and spawns VS Code with `shell: false`.
 - Execution Engine: Native local compilation via zero-dependency companion server (`dev_server.js` / `dev_server.py`) bound strictly to loopback with exact-port origin checks, per-launch `X-Quing-Token` authentication, 8-second watchdog cutoff, and automatic fallback to browser simulation when offline.
 - Desktop App: Standalone Windows executable launcher (`Quing C++ Core.exe`) with Authenticode digital signature, auto-detecting Chromium app mode or dedicated browser window.
 - Code Presentation: Synchronized line numbers on the code editor gutter and line-numbered syntax blocks on all lesson explanations.

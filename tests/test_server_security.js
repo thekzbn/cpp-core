@@ -2,11 +2,14 @@
 const http = require("http");
 const crypto = require("crypto");
 const { spawn, spawnSync } = require("child_process");
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const assert = require("assert");
 
 const TEST_HOST = "127.0.0.1";
 const TEST_TOKEN = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const TEST_WORKSPACE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "quing-test-ws-"));
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -78,7 +81,8 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
     env: Object.assign({}, process.env, {
       QUING_PORT: String(testPort),
       QUING_HOST: TEST_HOST,
-      QUING_API_TOKEN: TEST_TOKEN
+      QUING_API_TOKEN: TEST_TOKEN,
+      QUING_WORKSPACE_ROOT: TEST_WORKSPACE_ROOT
     }),
     stdio: ["ignore", "pipe", "pipe"]
   });
@@ -294,6 +298,83 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
     assert.strictEqual(traversalRes.statusCode, 400, "Path traversal sequence in filename must be rejected with 400");
     console.log("[PASS] Path traversal in /api/open-vscode rejected with 400 Bad Request.");
 
+    // Test 6b: Arbitrary rootDir and command injection rejection + overwrite protection
+    console.log("[Test 6b] Testing arbitrary rootDir rejection and overwrite protection in /api/open-vscode...");
+    const arbitraryRootRes = await makeRequest({
+      host: TEST_HOST,
+      port: testPort,
+      path: "/api/open-vscode",
+      method: "POST",
+      headers: {
+        Host: `localhost:${testPort}`,
+        Origin: `http://localhost:${testPort}`,
+        "X-Quing-Token": TEST_TOKEN,
+        "Content-Type": "application/json"
+      }
+    }, JSON.stringify({
+      rootDir: path.join(os.tmpdir(), "outside_unauthorized_root"),
+      fileName: "main.cpp",
+      code: "int main() { return 0; }"
+    }));
+    assert.strictEqual(arbitraryRootRes.statusCode, 403, "Arbitrary rootDir outside trusted workspace must be rejected with 403");
+
+    const shellInjectRes = await makeRequest({
+      host: TEST_HOST,
+      port: testPort,
+      path: "/api/open-vscode",
+      method: "POST",
+      headers: {
+        Host: `localhost:${testPort}`,
+        Origin: `http://localhost:${testPort}`,
+        "X-Quing-Token": TEST_TOKEN,
+        "Content-Type": "application/json"
+      }
+    }, JSON.stringify({
+      rootDir: '"; echo INJECTED > pwned.txt; "',
+      fileName: "main.cpp",
+      code: "int main() { return 0; }"
+    }));
+    assert.strictEqual(shellInjectRes.statusCode, 400, "Command injection characters in rootDir must be rejected with 400");
+    assert.strictEqual(fs.existsSync(path.join(__dirname, "..", "pwned.txt")), false, "Injected shell command must never execute");
+
+    const uniqueFile = `safe_${Date.now()}.cpp`;
+    const validWriteRes = await makeRequest({
+      host: TEST_HOST,
+      port: testPort,
+      path: "/api/open-vscode",
+      method: "POST",
+      headers: {
+        Host: `localhost:${testPort}`,
+        Origin: `http://localhost:${testPort}`,
+        "X-Quing-Token": TEST_TOKEN,
+        "Content-Type": "application/json"
+      }
+    }, JSON.stringify({
+      rootDir: "lesson_sub",
+      fileName: uniqueFile,
+      code: "int main() { return 0; }"
+    }));
+    assert.strictEqual(validWriteRes.statusCode, 200, "Authorized workspace write should succeed");
+
+    const overwriteBlockedRes = await makeRequest({
+      host: TEST_HOST,
+      port: testPort,
+      path: "/api/open-vscode",
+      method: "POST",
+      headers: {
+        Host: `localhost:${testPort}`,
+        Origin: `http://localhost:${testPort}`,
+        "X-Quing-Token": TEST_TOKEN,
+        "Content-Type": "application/json"
+      }
+    }, JSON.stringify({
+      rootDir: "lesson_sub",
+      fileName: uniqueFile,
+      code: "int main() { return 1; }"
+    }));
+    assert.strictEqual(overwriteBlockedRes.statusCode, 409, "Existing file must not be overwritten silently without overwrite=true");
+    console.log("[PASS] Workspace containment, shell-free VS Code launch, and overwrite protection verified.");
+
     // Test 7: Static file path traversal protection
     console.log("[Test 7] Testing static file path traversal rejection...");
     const staticTraversalRes = await makeRequest({
@@ -333,11 +414,15 @@ async function runAll() {
   const nodeServer = path.join(__dirname, "..", "dev_server.js");
   const pyServer = path.join(__dirname, "..", "dev_server.py");
 
-  // Test Node.js Companion Server
-  await testServer(process.execPath, [nodeServer], "Node.js dev_server.js", 8991);
+  try {
+    // Test Node.js Companion Server
+    await testServer(process.execPath, [nodeServer], "Node.js dev_server.js", 8991);
 
-  // Test Python Companion Server
-  await testServer("python", [pyServer], "Python dev_server.py", 8992);
+    // Test Python Companion Server
+    await testServer("python", [pyServer], "Python dev_server.py", 8992);
+  } finally {
+    try { fs.rmSync(TEST_WORKSPACE_ROOT, { recursive: true, force: true }); } catch (_) {}
+  }
 
   console.log("\n==================================================");
   console.log(" BOTH COMPANION SERVERS PASSED FULL SECURITY AUDIT!");

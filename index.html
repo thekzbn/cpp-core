@@ -119,12 +119,12 @@
       <p class="dialog-desc">Set your local folder where C++ projects and lesson code files will be stored. When you click "Open in VS Code", files are saved directly into this folder without touching your Downloads folder.</p>
 
       <div class="form-group">
-        <label for="workspaceRootInput">Local Projects Folder Path</label>
+        <label for="workspaceRootInput">Local Projects Folder / Subfolder</label>
         <div class="input-with-button">
-          <input type="text" id="workspaceRootInput" placeholder="e.g. C:\Users\Username\cpp_projects" autocomplete="off">
+          <input type="text" id="workspaceRootInput" placeholder="Leave blank for ~/cpp_projects or enter a subfolder" autocomplete="off">
           <button id="saveWorkspaceBtn" class="btn primary-btn">Save Path</button>
         </div>
-        <p class="field-hint">Configured path: <span id="currentRootDisplay">C:\cpp_projects</span></p>
+        <p class="field-hint">Configured path: <span id="currentRootDisplay">~/cpp_projects (Default authorized root)</span></p>
 
         <div style="margin-top: 0.85rem;">
           <button id="pickFolderBtn" class="action-btn" type="button" title="Link directly to a local folder with the browser File System API">
