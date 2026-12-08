@@ -944,7 +944,7 @@ const server = http.createServer((req, res) => {
             res.end(JSON.stringify({
               success: false,
               compilerFound: false,
-              error: "No C++ compiler detected.\nPlease use the Setup Assistant in the Workspace menu to download the portable compiler (~35MB) or install LLVM."
+              error: "No C++ compiler detected.\nPlease use the Setup Assistant in the Workspace menu to download the portable compiler (~77 MB) or install LLVM."
             }));
             return;
           }

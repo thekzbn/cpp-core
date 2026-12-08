@@ -282,7 +282,7 @@
   function init() {
     if (btnInstallPortableGcc) {
       btnInstallPortableGcc.addEventListener("click", function () {
-        runSetupAction("install-portable", "Portable GCC Toolchain Setup (~35MB)");
+        runSetupAction("install-portable", "Portable GCC Toolchain Setup (~77 MB)");
       });
     }
 
@@ -300,7 +300,7 @@
 
     if (firstRunBtnInstallGcc) {
       firstRunBtnInstallGcc.addEventListener("click", function () {
-        runFirstRunAction("install-portable", "Portable GCC Setup (~35MB)");
+        runFirstRunAction("install-portable", "Portable GCC Setup (~77 MB)");
       });
     }
 

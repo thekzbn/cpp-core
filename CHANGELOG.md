@@ -15,6 +15,10 @@ See [RELEASING.md](RELEASING.md) for what each part means.
 - Saving over an existing file in VS Code sync now asks for confirmation (`409 Conflict`) instead of replacing it.
 - The Windows launcher starts the companion server on a free port each time instead of port 8000.
 
+### Fixed
+
+- The **Install Portable GCC** buttons, setup dialogs and the no-compiler error now give the real download size (about 77 MB) instead of ~35MB.
+
 ### Known issues
 
 - Because the launcher now picks a new port each time, browser storage starts empty on every launch, so completed lessons and preferences do not carry over between launches of `Quing C++ Core.exe`. Starting the server with `node dev_server.js`, `python dev_server.py` or the start scripts still uses port 8000 and keeps progress.
