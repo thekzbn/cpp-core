@@ -3,6 +3,19 @@
 User-facing changes for each release are recorded here. Versions use
 `MAJOR.MINOR.PATCH.REVISION`, with an optional `-alpha` or `-beta` suffix.
 
+## 0.2.0.0 - 2026-12-08
+
+### Security
+
+- Bound both companion servers (`dev_server.js` and `dev_server.py`) strictly to loopback (`127.0.0.1`, `::1`, `localhost`) with TCP peer verification, exact-port `Host` and `Origin` allowlists, per-launch `X-Quing-Token` authentication, `/api/status` HMAC-SHA256 proof, and sanitized status responses.
+- Eliminated VS Code launch command injection (`shell: false`), confined workspace writes inside `~/cpp_projects` (`QUING_WORKSPACE_ROOT`) with symlink/reparse-point checks, restricted filenames to `.cpp`/`.h`/`.hpp`, and added `409 Conflict` overwrite confirmation.
+- Replaced open static file serving with an explicit public-asset allowlist (blocking `.git`, dotfiles, directory listings, and symlinks/junctions) and added `X-Frame-Options: DENY` and strict `Content-Security-Policy` headers.
+- Isolated browser simulator execution inside an ephemeral opaque-origin `<iframe sandbox="allow-scripts">` with `connect-src 'none'`, extracted `apiPort` validation to `src/core/bootstrap.js`, and removed inline scripts/handlers from `index.html`.
+- Restricted `#include` directives to standard `<header>` includes, redacted temporary paths from compiler diagnostics, added process-tree termination on timeouts, enforced streaming 512 KB output caps and a 4-job concurrency limit (`429`), and switched `dev_server.py` to `ThreadingHTTPServer` with socket timeouts and strict `Content-Length` validation.
+- Pinned SHA-256 checksum verification, archive path validation, staged extraction, and an exclusive setup lock for portable `w64devkit` GCC installation.
+- Hardened `Quing C++ Core.exe` (`launcher.cs`) with per-launch `QUING_API_TOKEN` generation, ephemeral port `0` (`QUING_READY`) binding, HMAC-SHA256 server proof verification, and per-launch SHA-256 + reparse-point checks on extracted payload files.
+- Separated unprivileged packaging from release publishing in `.github/workflows/release.yml`, pinned all GitHub Actions by commit SHA, added SLSA build provenance attestations, and added cross-platform PR CI in `.github/workflows/ci.yml`.
+
 ## 0.1.5.0 - 2026-10-30
 
 ### Added
