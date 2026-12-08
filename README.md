@@ -44,7 +44,7 @@ Additional features include:
 - Multiple-choice quizzes with explanations at the end of each lesson.
 - A local workspace folder configured through the **Workspace** button in the navigation bar, with an **Open in VS Code** option that writes safe `.cpp`/`.h`/`.hpp` files strictly inside the authorized `~/cpp_projects` root (or `QUING_WORKSPACE_ROOT`), prompts before overwriting existing files, and launches VS Code without invoking a shell.
 - Self-contained Windows launcher that bundles the app, companion server, and Node.js runtime; it can run from any folder without adjacent project files. The release launcher is currently unsigned.
-- In-app 1-click toolchain setup for portable GCC (`w64devkit` ~35MB), LLVM Clang, and VS Code.
+- In-app 1-click toolchain setup for portable GCC (`w64devkit` v1.23.0, ~76MB archive, SHA-256 verified and path-checked before staged extraction, protected by an exclusive setup lock), LLVM Clang, and VS Code.
 - Direct `.cpp` export for any lesson.
 - Light and dark themes with persistent preferences and mobile-responsive settings drawer.
 - Multiple accent colours, including `dodgerblue`, `tomato`, `emerald`, and `violet`, built on the Quing `slate` foundation.

@@ -434,7 +434,38 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
     }
     console.log("[PASS] .git metadata block, asset allowlist, symlink rejection, and framing headers verified.");
 
-    console.log(`[SUMMARY] ${serverName}: ALL 7 SECURITY TESTS PASSED!`);
+    // Test 8: Setup action authentication and validation (Node.js only)
+    if (serverName.includes("Node.js")) {
+      const unauthSetupRes = await makeRequest({
+        host: TEST_HOST,
+        port: testPort,
+        path: "/api/setup/action",
+        method: "POST",
+        headers: {
+          Host: `localhost:${testPort}`,
+          Origin: `http://localhost:${testPort}`,
+          "Content-Type": "application/json"
+        }
+      }, JSON.stringify({ action: "install-portable" }));
+      assert.strictEqual(unauthSetupRes.statusCode, 401, "Unauthenticated /api/setup/action must return 401");
+
+      const badActionRes = await makeRequest({
+        host: TEST_HOST,
+        port: testPort,
+        path: "/api/setup/action",
+        method: "POST",
+        headers: {
+          Host: `localhost:${testPort}`,
+          Origin: `http://localhost:${testPort}`,
+          "X-Quing-Token": TEST_TOKEN,
+          "Content-Type": "application/json"
+        }
+      }, JSON.stringify({ action: "arbitrary-shell" }));
+      assert.strictEqual(badActionRes.statusCode, 400, "Unknown setup action must return 400");
+      console.log("[PASS] Setup endpoint authentication and action allowlist verified.");
+    }
+
+    console.log(`[SUMMARY] ${serverName}: ALL SECURITY REGRESSION CHECKS PASSED!`);
   } finally {
     try {
       await makeRequest({
@@ -454,11 +485,48 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
   }
 }
 
+async function testSetupHelpers() {
+  const serverMod = require("../dev_server.js");
+  assert.strictEqual(
+    serverMod.PORTABLE_TOOLCHAIN.sha256,
+    "5c7dce6762be3e0dba648a9317790444c0e2f1ef3e677315c115727d7a549539",
+    "Portable toolchain SHA-256 must be pinned"
+  );
+
+  // Setup lock concurrency check
+  assert.strictEqual(serverMod.acquireSetupLock("install-portable"), true);
+  assert.strictEqual(serverMod.acquireSetupLock("install-llvm"), false, "Concurrent setup action must be rejected by lock");
+  serverMod.releaseSetupLock("install-llvm");
+  assert.strictEqual(serverMod.acquireSetupLock("install-llvm"), false, "Wrong action must not release another action's lock");
+  serverMod.releaseSetupLock("install-portable");
+  assert.strictEqual(serverMod.acquireSetupLock("install-llvm"), true);
+  serverMod.releaseSetupLock("install-llvm");
+
+  // Archive entry validation checks
+  assert.strictEqual(serverMod.validateArchiveEntries(["w64devkit/bin/g++.exe"]).ok, true);
+  assert.strictEqual(serverMod.validateArchiveEntries(["w64devkit/../../evil.exe"]).ok, false);
+  assert.strictEqual(serverMod.validateArchiveEntries(["/etc/passwd"]).ok, false);
+  assert.strictEqual(serverMod.validateArchiveEntries(["C:\\Windows\\evil.dll"]).ok, false);
+  assert.strictEqual(serverMod.validateArchiveEntries(["otherdir/bin/g++.exe"]).ok, false);
+
+  // SHA-256 verification checks
+  const tmpFile = path.join(TEST_WORKSPACE_ROOT, "checksum_probe.bin");
+  fs.writeFileSync(tmpFile, "quing-verify-probe", "utf8");
+  const expected = crypto.createHash("sha256").update("quing-verify-probe").digest("hex");
+  const goodHash = await serverMod.verifyFileSha256(tmpFile, expected);
+  assert.strictEqual(goodHash.ok, true);
+  const badHash = await serverMod.verifyFileSha256(tmpFile, "0".repeat(64));
+  assert.strictEqual(badHash.ok, false, "Mismatched SHA-256 must fail verification");
+  console.log("[PASS] Portable toolchain SHA-256, archive entry validation, and setup mutex verified.");
+}
+
 async function runAll() {
   const nodeServer = path.join(__dirname, "..", "dev_server.js");
   const pyServer = path.join(__dirname, "..", "dev_server.py");
 
   try {
+    await testSetupHelpers();
+
     // Test Node.js Companion Server
     await testServer(process.execPath, [nodeServer], "Node.js dev_server.js", 8991);
 
@@ -469,7 +537,7 @@ async function runAll() {
   }
 
   console.log("\n==================================================");
-  console.log(" BOTH COMPANION SERVERS PASSED FULL SECURITY AUDIT!");
+  console.log(" COMPANION SERVER SECURITY REGRESSION SUITE PASSED");
   console.log("==================================================");
 }
 

@@ -6,7 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
-const { exec, execFile, spawn } = require("child_process");
+const { execFile, execFileSync, spawn } = require("child_process");
 
 const rawPort = process.env.QUING_PORT;
 const parsedPort = rawPort !== undefined ? Number.parseInt(rawPort, 10) : 8000;
@@ -376,6 +376,90 @@ function detectVsCode(callback) {
   });
 }
 
+const ALLOWED_SETUP_ACTIONS = new Set(["install-vscode", "install-llvm", "install-portable"]);
+const PORTABLE_TOOLCHAIN = {
+  url: "https://github.com/skeeto/w64devkit/releases/download/v1.23.0/w64devkit-1.23.0.zip",
+  sha256: "5c7dce6762be3e0dba648a9317790444c0e2f1ef3e677315c115727d7a549539"
+};
+
+let activeSetupAction = null;
+
+function acquireSetupLock(action) {
+  if (activeSetupAction) return false;
+  activeSetupAction = action;
+  return true;
+}
+
+function releaseSetupLock(action) {
+  if (!action || activeSetupAction === action) {
+    activeSetupAction = null;
+  }
+}
+
+function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(filePath);
+    stream.on("data", chunk => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", reject);
+  });
+}
+
+function verifyFileSha256(filePath, expectedHex) {
+  return computeFileSha256(filePath).then(actualHex => {
+    const actualBuf = Buffer.from(actualHex.toLowerCase(), "utf8");
+    const expectedBuf = Buffer.from(String(expectedHex || "").toLowerCase(), "utf8");
+    if (actualBuf.length !== expectedBuf.length || actualBuf.length !== 64) {
+      return { ok: false, actual: actualHex };
+    }
+    return { ok: crypto.timingSafeEqual(actualBuf, expectedBuf), actual: actualHex };
+  });
+}
+
+function validateArchiveEntries(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { ok: false, reason: "Archive contains no entries." };
+  }
+  for (const rawEntry of entries) {
+    const entry = String(rawEntry || "").replace(/\r/g, "");
+    if (!entry) continue;
+    if (
+      entry.includes("\0") ||
+      entry.startsWith("/") ||
+      entry.startsWith("\\") ||
+      /^[A-Za-z]:/.test(entry)
+    ) {
+      return { ok: false, reason: `Unsafe archive entry path: ${entry}` };
+    }
+    const normalized = entry.replace(/\\/g, "/");
+    const segments = normalized.split("/").filter(Boolean);
+    if (segments.some(seg => seg === "..")) {
+      return { ok: false, reason: `Archive entry contains parent traversal: ${entry}` };
+    }
+    if (segments[0] !== "w64devkit") {
+      return { ok: false, reason: `Unexpected archive root entry: ${entry}` };
+    }
+  }
+  return { ok: true };
+}
+
+function verifyZipArchiveEntries(zipPath) {
+  return new Promise((resolve, reject) => {
+    execFile("tar.exe", ["-tf", zipPath], { shell: false, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+      if (err) {
+        return reject(new Error(`Unable to inspect archive contents: ${err.message}`));
+      }
+      const entries = String(stdout || "").split(/\r?\n/).filter(Boolean);
+      const verdict = validateArchiveEntries(entries);
+      if (!verdict.ok) {
+        return reject(new Error(verdict.reason));
+      }
+      resolve(entries.length);
+    });
+  });
+}
+
 // Detect local C++ compiler (portable toolchain, g++, clang++, or system MinGW/MSYS2/LLVM)
 function detectCompiler(callback) {
   // 1. Check local portable toolchain in project folder first (zero install)
@@ -388,22 +472,22 @@ function detectCompiler(callback) {
   for (const p of localCandidates) {
     if (fs.existsSync(p)) {
       try {
-        const out = require("child_process").execSync(`"${p}" --version`, { encoding: "utf-8", timeout: 3000 });
+        const out = execFileSync(p, ["--version"], { encoding: "utf-8", timeout: 3000, shell: false });
         const line = out.trim().split("\n")[0];
-        return callback({ name: `"${p}"`, display: "Portable GCC", version: line, path: p, isPortable: true });
+        return callback({ name: p, display: "Portable GCC", version: line, path: p, isPortable: true });
       } catch (e) {}
     }
   }
 
   // 2. Check system PATH for g++
-  exec("g++ --version", (err1, stdout1) => {
+  execFile("g++", ["--version"], { shell: false, timeout: 3000 }, (err1, stdout1) => {
     if (!err1 && stdout1) {
       const line = stdout1.trim().split("\n")[0];
       return callback({ name: "g++", display: "System g++", version: line, isPortable: false });
     }
 
     // 3. Check system PATH for clang++
-    exec("clang++ --version", (err2, stdout2) => {
+    execFile("clang++", ["--version"], { shell: false, timeout: 3000 }, (err2, stdout2) => {
       if (!err2 && stdout2) {
         const line = stdout2.trim().split("\n")[0];
         return callback({ name: "clang++", display: "System clang++", version: line, isPortable: false });
@@ -421,10 +505,10 @@ function detectCompiler(callback) {
       for (const p of candidatePaths) {
         if (fs.existsSync(p)) {
           try {
-            const out = require("child_process").execSync(`"${p}" --version`, { encoding: "utf-8", timeout: 3000 });
+            const out = execFileSync(p, ["--version"], { encoding: "utf-8", timeout: 3000, shell: false });
             const line = out.trim().split("\n")[0];
             const display = p.toLowerCase().includes("clang") ? "LLVM Clang++" : "MinGW-w64 GCC";
-            return callback({ name: `"${p}"`, display: display, version: line, path: p, isPortable: false });
+            return callback({ name: p, display: display, version: line, path: p, isPortable: false });
           } catch (e) {}
         }
       }
@@ -529,49 +613,78 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // API Endpoint: Run Setup Actions (Authenticated)
+  // API Endpoint: Run Setup Actions (Authenticated, locked against concurrent runs, SHA-256 verified)
   if (req.method === "POST" && reqPathOnly === "/api/setup/action") {
     if (!requireAuth(req, res)) return;
     readJsonBody(req, res, (err, payload) => {
       if (err) return;
-      try {
-        const action = payload.action;
+      const action = typeof payload.action === "string" ? payload.action.trim() : "";
+      if (!ALLOWED_SETUP_ACTIONS.has(action)) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: false, error: `Unknown setup action: ${action}` }));
+        return;
+      }
 
+      if (!acquireSetupLock(action)) {
+        res.writeHead(409, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          success: false,
+          inProgress: true,
+          error: `A setup operation (${activeSetupAction}) is already in progress. Please wait for it to finish.`
+        }));
+        return;
+      }
+
+      let finished = false;
+      const finishSetup = () => {
+        if (finished) return;
+        finished = true;
+        releaseSetupLock(action);
+        try { if (!res.writableEnded) res.end(); } catch (_) {}
+      };
+
+      const sendLine = (line) => {
+        try {
+          if (!res.writableEnded) res.write(line + "\n");
+        } catch (_) {}
+      };
+
+      try {
         res.writeHead(200, {
           "Content-Type": "text/plain; charset=utf-8",
           "Transfer-Encoding": "chunked",
           "X-Content-Type-Options": "nosniff"
         });
 
-        const sendLine = (line) => {
-          try { res.write(line + "\n"); } catch (e) {}
-        };
-
         if (action === "install-vscode") {
           detectVsCode((vscodeInfo) => {
             if (vscodeInfo.installed) {
-              sendLine(`[Quing learn] Visual Studio Code is already installed on this system (${vscodeInfo.version || vscodeInfo.cmd}).`);
+              sendLine(`[Quing learn] Visual Studio Code is already installed on this system (${vscodeInfo.version || "Ready"}).`);
               sendLine("[SUCCESS] No installation needed.");
-              res.end();
+              finishSetup();
               return;
             }
 
             sendLine("[Quing learn] Initiating VS Code installation via winget...");
             sendLine("Command: winget install -e --id Microsoft.VisualStudioCode --accept-package-agreements --accept-source-agreements");
-            
+
             const proc = spawn("winget", [
               "install", "-e", "--id", "Microsoft.VisualStudioCode",
               "--accept-package-agreements", "--accept-source-agreements"
-            ], { shell: true });
+            ], { shell: false, windowsHide: true });
 
             proc.stdout.on("data", d => sendLine(d.toString()));
             proc.stderr.on("data", d => sendLine(d.toString()));
+            proc.on("error", procErr => {
+              sendLine(`\n[ERROR] Unable to run winget: ${procErr.message}`);
+              finishSetup();
+            });
             proc.on("close", code => {
               sendLine(`\n[Quing learn] Process finished with exit code ${code}.`);
               if (code === 0) {
                 sendLine("[SUCCESS] Visual Studio Code installed successfully!");
               }
-              res.end();
+              finishSetup();
             });
           });
           return;
@@ -582,7 +695,7 @@ const server = http.createServer((req, res) => {
             if (compilerInfo) {
               sendLine(`[Quing learn] C++ compiler is already available: ${compilerInfo.display} (${compilerInfo.version}).`);
               sendLine("[SUCCESS] No installation needed.");
-              res.end();
+              finishSetup();
               return;
             }
 
@@ -592,16 +705,20 @@ const server = http.createServer((req, res) => {
             const proc = spawn("winget", [
               "install", "-e", "--id", "LLVM.LLVM",
               "--accept-package-agreements", "--accept-source-agreements"
-            ], { shell: true });
+            ], { shell: false, windowsHide: true });
 
             proc.stdout.on("data", d => sendLine(d.toString()));
             proc.stderr.on("data", d => sendLine(d.toString()));
+            proc.on("error", procErr => {
+              sendLine(`\n[ERROR] Unable to run winget: ${procErr.message}`);
+              finishSetup();
+            });
             proc.on("close", code => {
               sendLine(`\n[Quing learn] Process finished with exit code ${code}.`);
               if (code === 0) {
                 sendLine("[SUCCESS] LLVM Clang++ installed successfully!");
               }
-              res.end();
+              finishSetup();
             });
           });
           return;
@@ -609,67 +726,123 @@ const server = http.createServer((req, res) => {
 
         if (action === "install-portable") {
           const toolchainDir = path.join(WORKSPACE_DIR, "toolchain");
-          const existingGcc = path.join(toolchainDir, "w64devkit", "bin", "g++.exe");
+          const finalDevkitDir = path.join(toolchainDir, "w64devkit");
+          const existingGcc = path.join(finalDevkitDir, "bin", "g++.exe");
           if (fs.existsSync(existingGcc)) {
-            sendLine(`[Quing learn] Portable GCC is already present at ${existingGcc}.`);
+            sendLine("[Quing learn] Portable GCC is already installed.");
             sendLine("[SUCCESS] No download needed.");
-            res.end();
+            finishSetup();
             return;
           }
 
-          sendLine("[Quing learn] Setting up Portable GCC Toolchain (w64devkit)...");
-          if (!fs.existsSync(toolchainDir)) {
-            fs.mkdirSync(toolchainDir, { recursive: true });
+          sendLine("[Quing learn] Setting up Portable GCC Toolchain (w64devkit v1.23.0)...");
+          fs.mkdirSync(toolchainDir, { recursive: true });
+          if (fs.lstatSync(toolchainDir).isSymbolicLink()) {
+            sendLine("[ERROR] Toolchain directory cannot be a symbolic link.");
+            finishSetup();
+            return;
           }
-          const zipPath = path.join(toolchainDir, "w64devkit.zip");
-          const downloadUrl = "https://github.com/skeeto/w64devkit/releases/download/v1.23.0/w64devkit-1.23.0.zip";
 
-          sendLine(`1. Downloading portable GCC archive (~76MB uncompressed / ~35MB download)...`);
-          sendLine(`Target: ${zipPath}`);
+          const stagingDir = fs.mkdtempSync(path.join(toolchainDir, ".staging-"));
+          const zipPath = path.join(stagingDir, "w64devkit-1.23.0.zip");
+          const cleanupStaging = () => {
+            try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch (_) {}
+          };
 
-          // Use curl.exe built into Windows
-          const curlProc = spawn("curl.exe", ["-L", "-#", "-o", zipPath, downloadUrl], { shell: true });
+          sendLine("1. Downloading portable GCC archive (~76MB archive) over HTTPS...");
+
+          const curlProc = spawn("curl.exe", [
+            "--fail",
+            "--proto", "=https",
+            "--proto-redir", "=https",
+            "-L", "-#",
+            "-o", zipPath,
+            PORTABLE_TOOLCHAIN.url
+          ], { shell: false, windowsHide: true });
+
           curlProc.stdout.on("data", d => sendLine(d.toString()));
           curlProc.stderr.on("data", d => sendLine(d.toString()));
+          curlProc.on("error", curlErr => {
+            cleanupStaging();
+            sendLine(`\n[ERROR] Unable to run curl.exe: ${curlErr.message}`);
+            finishSetup();
+          });
 
-          curlProc.on("close", curlCode => {
-            if (curlCode !== 0) {
+          curlProc.on("close", async (curlCode) => {
+            if (curlCode !== 0 || !fs.existsSync(zipPath)) {
+              cleanupStaging();
               sendLine(`\n[ERROR] Download failed with code ${curlCode}.`);
-              res.end();
+              finishSetup();
               return;
             }
 
-            sendLine(`\n2. Extracting toolchain archive using native tar...`);
-            const tarProc = spawn("tar.exe", ["-xf", zipPath, "-C", toolchainDir], { shell: true });
-            tarProc.stdout.on("data", d => sendLine(d.toString()));
-            tarProc.stderr.on("data", d => sendLine(d.toString()));
-
-            tarProc.on("close", tarCode => {
-              // Delete zip to save disk space on potato PC
-              try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch (e) {}
-
-              if (tarCode === 0) {
-                sendLine("\n3. Verifying portable compiler binary...");
-                const gccBinary = path.join(toolchainDir, "w64devkit", "bin", "g++.exe");
-                if (fs.existsSync(gccBinary)) {
-                  sendLine(`[SUCCESS] Portable GCC is ready: ${gccBinary}`);
-                } else {
-                  sendLine(`[SUCCESS] Extraction completed to: ${toolchainDir}`);
-                }
-              } else {
-                sendLine(`\n[WARNING] Extraction completed with code ${tarCode}`);
+            try {
+              sendLine("\n2. Verifying SHA-256 cryptographic checksum...");
+              const hashCheck = await verifyFileSha256(zipPath, PORTABLE_TOOLCHAIN.sha256);
+              if (!hashCheck.ok) {
+                cleanupStaging();
+                sendLine(`[ERROR] Checksum mismatch! Expected ${PORTABLE_TOOLCHAIN.sha256}, got ${hashCheck.actual}. Aborting extraction.`);
+                finishSetup();
+                return;
               }
-              res.end();
-            });
+              sendLine(`[PASS] SHA-256 verified (${PORTABLE_TOOLCHAIN.sha256.slice(0, 16)}...).`);
+
+              sendLine("\n3. Inspecting archive paths before extraction...");
+              const entryCount = await verifyZipArchiveEntries(zipPath);
+              sendLine(`[PASS] Verified ${entryCount} archive entries inside w64devkit/.`);
+
+              sendLine("\n4. Extracting toolchain archive into staging directory...");
+              const tarProc = spawn("tar.exe", ["-xf", zipPath, "-C", stagingDir], {
+                shell: false,
+                windowsHide: true
+              });
+              tarProc.stdout.on("data", d => sendLine(d.toString()));
+              tarProc.stderr.on("data", d => sendLine(d.toString()));
+              tarProc.on("error", tarErr => {
+                cleanupStaging();
+                sendLine(`\n[ERROR] Unable to extract archive: ${tarErr.message}`);
+                finishSetup();
+              });
+              tarProc.on("close", tarCode => {
+                try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch (_) {}
+
+                const stagedDevkitDir = path.join(stagingDir, "w64devkit");
+                const stagedGcc = path.join(stagedDevkitDir, "bin", "g++.exe");
+                if (tarCode !== 0 || !fs.existsSync(stagedGcc)) {
+                  cleanupStaging();
+                  sendLine(`\n[ERROR] Extraction failed or g++.exe missing (exit code ${tarCode}).`);
+                  finishSetup();
+                  return;
+                }
+
+                try {
+                  if (fs.existsSync(finalDevkitDir)) {
+                    fs.rmSync(finalDevkitDir, { recursive: true, force: true });
+                  }
+                  fs.renameSync(stagedDevkitDir, finalDevkitDir);
+                  cleanupStaging();
+                  sendLine("\n5. Portable compiler verified and activated.");
+                  sendLine("[SUCCESS] Portable GCC is ready.");
+                } catch (moveErr) {
+                  cleanupStaging();
+                  sendLine(`\n[ERROR] Failed to finalize toolchain directory: ${moveErr.message}`);
+                }
+                finishSetup();
+              });
+            } catch (verifyErr) {
+              cleanupStaging();
+              sendLine(`\n[ERROR] Integrity check failed: ${verifyErr.message}`);
+              finishSetup();
+            }
           });
           return;
         }
-
-        sendLine(`[ERROR] Unknown action: ${action}`);
-        res.end();
       } catch (err) {
-        res.writeHead(500, { "Content-Type": "text/plain" });
-        res.end(`Server Error: ${err.message}`);
+        releaseSetupLock(action);
+        if (!res.headersSent) {
+          res.writeHead(500, { "Content-Type": "text/plain" });
+        }
+        try { res.end(`Server Error: ${err.message}`); } catch (_) {}
       }
     });
     return;
@@ -715,9 +888,7 @@ const server = http.createServer((req, res) => {
           fs.writeFileSync(srcPath, code, "utf-8");
 
           const compileStart = Date.now();
-          const compileCmd = `${compiler} -std=c++17 -Wall -O2 "${srcPath}" -o "${exePath}"`;
-
-          exec(compileCmd, { timeout: 15000 }, (compileErr, compileStdout, compileStderr) => {
+          execFile(compiler, ["-std=c++17", "-Wall", "-O2", srcPath, "-o", exePath], { timeout: 15000, shell: false }, (compileErr, compileStdout, compileStderr) => {
             if (compileErr) {
               cleanup();
               const fullError = (compileStderr || compileStdout || compileErr.message).trim();
@@ -744,7 +915,7 @@ const server = http.createServer((req, res) => {
 
             const terminateChild = () => {
               if (process.platform === "win32") {
-                try { exec(`taskkill /pid ${child.pid} /T /F`, () => {}); } catch (_) {}
+                try { execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { shell: false }, () => {}); } catch (_) {}
               }
               try { child.kill("SIGKILL"); } catch (_) {}
             };
@@ -998,15 +1169,25 @@ process.on("SIGTERM", () => {
 });
 process.on("exit", cleanupRuntimeTokenFile);
 
-server.listen(PORT, HOST, () => {
-  boundPort = server.address().port;
-  writeRuntimeTokenFile(boundPort);
-  console.log("===========================================================");
-  console.log(` Quing learn (learn.quing) — C++ Core Companion Server`);
-  console.log(` http://${HOST}:${boundPort}`);
-  console.log(` QUING_READY port=${boundPort}`);
-  console.log(` Native C++ compilation & VS Code sync active.`);
-  console.log(` Bound securely to loopback (${HOST}).`);
-  console.log(` Press Ctrl+C to stop.`);
-  console.log("===========================================================");
-});
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    boundPort = server.address().port;
+    writeRuntimeTokenFile(boundPort);
+    console.log("===========================================================");
+    console.log(` Quing learn (learn.quing) — C++ Core Companion Server`);
+    console.log(` http://${HOST}:${boundPort}`);
+    console.log(` QUING_READY port=${boundPort}`);
+    console.log(` Native C++ compilation & VS Code sync active.`);
+    console.log(` Bound securely to loopback (${HOST}).`);
+    console.log(` Press Ctrl+C to stop.`);
+    console.log("===========================================================");
+  });
+} else {
+  module.exports = {
+    PORTABLE_TOOLCHAIN,
+    acquireSetupLock,
+    releaseSetupLock,
+    verifyFileSha256,
+    validateArchiveEntries
+  };
+}

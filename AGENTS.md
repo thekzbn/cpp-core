@@ -45,7 +45,7 @@ This project adheres to the official **Quing** brand style guide (`slate` design
   - The UI explicitly communicates execution mode via the `#compilerBadge` in the terminal header.
   - Both native execution and simulator support full `std::cin` / `std::getline` streams with buffer clearing (`cin.ignore()`).
 - **Toolchain Onboarding:**
-  - First-time setup friction is minimized through an interactive 1-click in-app setup assistant (supporting zero-install portable GCC `w64devkit`, LLVM, and VS Code), backed by package manager commands (`winget`, `brew`, `apt`) surfaced directly inside the Workspace modal and README.
+  - First-time setup friction is minimized through an interactive 1-click in-app setup assistant (supporting zero-install portable GCC `w64devkit` v1.23.0 with pinned SHA-256 verification, archive entry validation, staged extraction, and a server-side setup concurrency lock, plus `winget` installs for LLVM and VS Code with `shell: false`), backed by package manager commands (`winget`, `brew`, `apt`) surfaced directly inside the Workspace modal and README.
   - Code blocks and editor include line numbers with synchronized gutters.
   - Mobile header automatically collapses navigation preferences into a dedicated Slate settings drawer.
 
