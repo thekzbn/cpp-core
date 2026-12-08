@@ -605,7 +605,26 @@ function verifyBrowserIsolation() {
     simulatorJs.includes("connect-src 'none'"),
     "simulator.js must isolate transpiled code in an opaque-origin sandboxed iframe with connect-src 'none'"
   );
-  console.log("[PASS] Browser simulator isolation, CSP, and apiPort validation verified.");
+
+  const launcherCs = fs.readFileSync(path.join(rootDir, "launcher.cs"), "utf-8");
+  assert(
+    launcherCs.includes("QUING_API_TOKEN") &&
+    launcherCs.includes("VerifyServerProof") &&
+    launcherCs.includes("HMACSHA256"),
+    "launcher.cs must generate a per-launch QUING_API_TOKEN and verify server HMAC proof"
+  );
+  assert(
+    launcherCs.includes('"0"') &&
+    launcherCs.includes("WaitForBoundPort") &&
+    !launcherCs.includes("GetAvailablePort"),
+    "launcher.cs must bind ephemeral port 0 via QUING_READY stdout handshake without TOCTOU port probing"
+  );
+  assert(
+    launcherCs.includes("ComputeSha256Hex") &&
+    launcherCs.includes("FileAttributes.ReparsePoint"),
+    "launcher.cs must verify SHA-256 hashes of extracted payload files and reject reparse points"
+  );
+  console.log("[PASS] Browser simulator isolation, CSP, apiPort validation, and launcher hardening verified.");
 }
 
 async function runAll() {

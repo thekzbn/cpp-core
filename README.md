@@ -171,7 +171,7 @@ You can open **`index.html`** directly in any web browser (Chrome, Firefox, Safa
 ### 2. Windows (Desktop App & 1-Click Pipeline Setup)
 
 1. Double-click **`Quing C++ Core.exe`** from any folder.
-   - The executable contains the app files, companion server, and Node.js runtime. It prepares these files in your local app data folder, then opens the tutorial in a browser app window. You do not need `dev_server.js` or Node.js beside the executable.
+   - The executable contains the app files, companion server, and Node.js runtime. On every launch it checks for reparse-point tampering, verifies the SHA-256 integrity of each extracted file against its embedded resource, starts the companion server on an ephemeral loopback port (`QUING_PORT=0`) with a per-launch `QUING_API_TOKEN`, verifies the server's HMAC proof before opening the browser, and opens the tutorial in a browser app window. You do not need `dev_server.js` or Node.js beside the executable.
    - A C++ compiler is still needed for native compilation. Without one, the browser simulator remains available.
    - If you prefer to start the server manually, run `start_server.bat` from the project folder; that option uses your installed Node.js.
 2. In the navigation bar, click **Workspace**:

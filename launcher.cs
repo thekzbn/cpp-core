@@ -3,7 +3,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Net;
-using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -35,68 +37,68 @@ namespace Quing.Learn
             string nodeExe = Path.Combine(baseDir, "node.exe");
             Version appVersion = Assembly.GetExecutingAssembly().GetName().Version;
             string versionText = appVersion != null ? appVersion.ToString() : "0.0.0.0";
-            int serverPort = 8000;
-            string serverUrl = "http://localhost:" + serverPort;
-            bool serverReady = IsServerForVersion(serverUrl + "/api/status", versionText);
+            string apiToken = GenerateSecureToken(32);
 
-            // Replace an older Quing server on the normal origin to keep browser storage intact.
+            ProcessStartInfo serverPsi = new ProcessStartInfo
+            {
+                FileName = nodeExe,
+                Arguments = "\"" + serverScript + "\"",
+                WorkingDirectory = baseDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            serverPsi.EnvironmentVariables["QUING_PORT"] = "0";
+            serverPsi.EnvironmentVariables["QUING_HOST"] = "127.0.0.1";
+            serverPsi.EnvironmentVariables["QUING_VERSION"] = versionText;
+            serverPsi.EnvironmentVariables["QUING_API_TOKEN"] = apiToken;
+
+            Process serverProc = null;
+            int serverPort = 0;
+            try
+            {
+                serverProc = Process.Start(serverPsi);
+                if (serverProc == null)
+                {
+                    throw new InvalidOperationException("Failed to spawn companion server process.");
+                }
+                serverPort = WaitForBoundPort(serverProc, 6000);
+            }
+            catch (Exception ex)
+            {
+                try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(); } catch {}
+                MessageBox.Show(
+                    "Unable to launch the built-in companion server.\n\nError: " + ex.Message,
+                    "Quing learn — Companion Server",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error
+                );
+                return;
+            }
+
+            string serverUrl = "http://127.0.0.1:" + serverPort;
+            bool serverReady = false;
+            for (int i = 0; i < 20; i++)
+            {
+                if (VerifyServerProof(serverUrl + "/api/status", apiToken, versionText))
+                {
+                    serverReady = true;
+                    break;
+                }
+                Thread.Sleep(150);
+            }
+
             if (!serverReady)
             {
-                if (!IsPortAvailable(serverPort))
-                {
-                    if (IsQuingServer(serverUrl + "/api/status"))
-                    {
-                        RequestServerShutdown(serverUrl + "/api/shutdown");
-                        for (int i = 0; i < 15 && !IsPortAvailable(serverPort); i++)
-                        {
-                            Thread.Sleep(200);
-                        }
-                    }
-
-                    if (!IsPortAvailable(serverPort))
-                    {
-                        serverPort = GetAvailablePort();
-                        serverUrl = "http://localhost:" + serverPort;
-                    }
-                }
-
-                ProcessStartInfo serverPsi = new ProcessStartInfo
-                {
-                    FileName = nodeExe,
-                    Arguments = "\"" + serverScript + "\"",
-                    WorkingDirectory = baseDir,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                serverPsi.EnvironmentVariables["QUING_PORT"] = serverPort.ToString();
-                serverPsi.EnvironmentVariables["QUING_VERSION"] = versionText;
-
-                try
-                {
-                    Process.Start(serverPsi);
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(
-                        "Unable to launch the built-in companion server.\n\nError: " + ex.Message,
-                        "Quing learn — Companion Server",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error
-                    );
-                    return;
-                }
-
-                // Wait up to 6 seconds for this launcher's server to be ready
-                for (int i = 0; i < 30; i++)
-                {
-                    Thread.Sleep(200);
-                    if (IsServerForVersion(serverUrl + "/api/status", versionText))
-                    {
-                        serverReady = true;
-                        break;
-                    }
-                }
+                try { if (!serverProc.HasExited) serverProc.Kill(); } catch {}
+                MessageBox.Show(
+                    "Companion server failed cryptographic identity verification.",
+                    "Quing learn — Security Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error
+                );
+                return;
             }
 
             // 2. Locate any available Chromium browser for native standalone App Mode
@@ -163,12 +165,12 @@ namespace Quing.Learn
             Assembly assembly = Assembly.GetExecutingAssembly();
             Version version = assembly.GetName().Version;
             string versionText = version != null ? version.ToString() : "0.0.0.0";
-            string appDir = Path.Combine(
+            string localQuingRoot = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Quing",
-                "C++ Core",
-                versionText
+                "Quing"
             );
+            string localAppRoot = Path.Combine(localQuingRoot, "C++ Core");
+            string appDir = Path.Combine(localAppRoot, versionText);
             string marker = Path.Combine(appDir, ".payload-ready");
             string[] resources = new string[]
             {
@@ -177,6 +179,7 @@ namespace Quing.Learn
                 "payload.app.js",
                 "payload.lessons.js",
                 "payload.simulator.js",
+                "payload.src.core.bootstrap.js",
                 "payload.src.core.storage.js",
                 "payload.src.core.theme.js",
                 "payload.src.compiler.native-runner.js",
@@ -201,6 +204,7 @@ namespace Quing.Learn
                 "app.js",
                 "lessons.js",
                 "simulator.js",
+                "src/core/bootstrap.js",
                 "src/core/storage.js",
                 "src/core/theme.js",
                 "src/compiler/native-runner.js",
@@ -219,32 +223,98 @@ namespace Quing.Learn
                 "fonts/JetBrainsMono-Italic-VariableFont_wght.ttf"
             };
 
-            if (!File.Exists(marker))
-            {
-                Directory.CreateDirectory(appDir);
-                for (int i = 0; i < resources.Length; i++)
-                {
-                    string resourceName = resources[i];
-                    string destination = Path.Combine(appDir, relativePaths[i].Replace('/', Path.DirectorySeparatorChar));
-                    string destinationDirectory = Path.GetDirectoryName(destination);
-                    if (!String.IsNullOrEmpty(destinationDirectory)) Directory.CreateDirectory(destinationDirectory);
+            EnsureNoReparsePoint(localQuingRoot);
+            EnsureNoReparsePoint(localAppRoot);
+            EnsureNoReparsePoint(appDir);
+            Directory.CreateDirectory(appDir);
+            EnsureNoReparsePoint(appDir);
 
-                    using (Stream source = assembly.GetManifestResourceStream(resourceName))
+            for (int i = 0; i < resources.Length; i++)
+            {
+                string resourceName = resources[i];
+                string destination = Path.Combine(appDir, relativePaths[i].Replace('/', Path.DirectorySeparatorChar));
+                string destinationDirectory = Path.GetDirectoryName(destination);
+                if (!String.IsNullOrEmpty(destinationDirectory))
+                {
+                    EnsureNoReparsePoint(destinationDirectory);
+                    Directory.CreateDirectory(destinationDirectory);
+                    EnsureNoReparsePoint(destinationDirectory);
+                }
+
+                byte[] expectedBytes;
+                using (Stream source = assembly.GetManifestResourceStream(resourceName))
+                {
+                    if (source == null)
                     {
-                        if (source == null)
-                        {
-                            throw new FileNotFoundException("Embedded app resource is missing: " + resourceName);
-                        }
-                        using (FileStream target = File.Create(destination))
-                        {
-                            source.CopyTo(target);
-                        }
+                        throw new FileNotFoundException("Embedded app resource is missing: " + resourceName);
+                    }
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        source.CopyTo(ms);
+                        expectedBytes = ms.ToArray();
                     }
                 }
-                File.WriteAllText(marker, versionText);
+
+                string expectedHash = ComputeSha256Hex(expectedBytes);
+                bool validOnDisk = false;
+                if (File.Exists(destination))
+                {
+                    FileAttributes attrs = File.GetAttributes(destination);
+                    if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    {
+                        throw new IOException("Refusing to use reparse point at: " + destination);
+                    }
+                    string actualHash = ComputeFileSha256Hex(destination);
+                    if (String.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        validOnDisk = true;
+                    }
+                }
+
+                if (!validOnDisk)
+                {
+                    File.WriteAllBytes(destination, expectedBytes);
+                }
             }
+            File.WriteAllText(marker, versionText);
 
             return appDir;
+        }
+
+        static void EnsureNoReparsePoint(string path)
+        {
+            if (String.IsNullOrEmpty(path)) return;
+            if (Directory.Exists(path) || File.Exists(path))
+            {
+                FileAttributes attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new IOException("Refusing to extract through reparse point: " + path);
+                }
+            }
+        }
+
+        static string ComputeSha256Hex(byte[] data)
+        {
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(data);
+                StringBuilder sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        static string ComputeFileSha256Hex(string filePath)
+        {
+            using (FileStream fs = File.OpenRead(filePath))
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
         }
 
         static string FindChromiumBrowser()
@@ -326,85 +396,84 @@ namespace Quing.Learn
             return null;
         }
 
-        static int GetAvailablePort()
+        static string GenerateSecureToken(int byteLength)
         {
-            TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
+            byte[] bytes = new byte[byteLength];
+            using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
+            {
+                rng.GetBytes(bytes);
+            }
+            StringBuilder sb = new StringBuilder(byteLength * 2);
+            for (int i = 0; i < bytes.Length; i++) sb.Append(bytes[i].ToString("x2"));
+            return sb.ToString();
         }
 
-        static bool IsPortAvailable(int port)
+        static int WaitForBoundPort(Process proc, int timeoutMs)
         {
-            TcpListener listener = new TcpListener(IPAddress.Loopback, port);
-            try
+            int boundPort = 0;
+            ManualResetEventSlim readyEvent = new ManualResetEventSlim(false);
+            Regex readyRegex = new Regex(@"QUING_READY\s+port=(\d+)");
+
+            Thread readerThread = new Thread(() =>
             {
-                listener.Start();
-                return true;
-            }
-            catch
+                try
+                {
+                    string line;
+                    while ((line = proc.StandardOutput.ReadLine()) != null)
+                    {
+                        Match m = readyRegex.Match(line);
+                        if (m.Success)
+                        {
+                            int parsed;
+                            if (int.TryParse(m.Groups[1].Value, out parsed) && parsed >= 1 && parsed <= 65535)
+                            {
+                                boundPort = parsed;
+                                readyEvent.Set();
+                                break;
+                            }
+                        }
+                    }
+                }
+                catch {}
+            });
+            readerThread.IsBackground = true;
+            readerThread.Start();
+
+            if (!readyEvent.Wait(timeoutMs) || boundPort <= 0)
             {
-                return false;
+                throw new TimeoutException("Companion server did not report a valid bound port within timeout.");
             }
-            finally
-            {
-                listener.Stop();
-            }
+            return boundPort;
         }
 
-        static bool IsServerForVersion(string url, string expectedVersion)
+        static bool VerifyServerProof(string statusUrl, string apiToken, string expectedVersion)
         {
             try
             {
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
+                string nonce = GenerateSecureToken(16);
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(statusUrl + "?nonce=" + nonce);
                 request.Timeout = 800;
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
                 using (StreamReader reader = new StreamReader(response.GetResponseStream()))
                 {
-                    return response.StatusCode == HttpStatusCode.OK &&
-                        reader.ReadToEnd().Contains("\"appVersion\":\"" + expectedVersion + "\"");
+                    if (response.StatusCode != HttpStatusCode.OK) return false;
+                    string body = reader.ReadToEnd();
+                    if (!body.Contains("\"appVersion\":\"" + expectedVersion + "\"")) return false;
+
+                    string expectedProof;
+                    using (HMACSHA256 hmac = new HMACSHA256(Encoding.UTF8.GetBytes(apiToken)))
+                    {
+                        byte[] sig = hmac.ComputeHash(Encoding.UTF8.GetBytes(nonce));
+                        StringBuilder sb = new StringBuilder(sig.Length * 2);
+                        for (int i = 0; i < sig.Length; i++) sb.Append(sig[i].ToString("x2"));
+                        expectedProof = sb.ToString();
+                    }
+                    return body.Contains("\"proof\":\"" + expectedProof + "\"");
                 }
             }
             catch
             {
                 return false;
-            }
-        }
-
-        static bool IsQuingServer(string url)
-        {
-            try
-            {
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
-                request.Timeout = 800;
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                using (StreamReader reader = new StreamReader(response.GetResponseStream()))
-                {
-                    string status = reader.ReadToEnd();
-                    return response.StatusCode == HttpStatusCode.OK &&
-                        status.Contains("\"online\":true") &&
-                        status.Contains("\"compilerVersion\"");
-                }
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        static void RequestServerShutdown(string url)
-        {
-            try
-            {
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
-                request.Method = "POST";
-                request.Timeout = 800;
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse()) {}
-            }
-            catch
-            {
-                // Older or non-Node companion servers may not support shutdown.
             }
         }
     }
