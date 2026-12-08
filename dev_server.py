@@ -22,7 +22,7 @@ import tempfile
 import threading
 import subprocess
 from urllib.parse import urlparse, unquote
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 raw_port = os.environ.get("QUING_PORT", "8000").strip()
 try:
@@ -51,6 +51,13 @@ API_TOKEN = _env_token if re.fullmatch(r"[A-Za-z0-9_-]{32,128}", _env_token) els
 
 MAX_PAYLOAD_SIZE = 512 * 1024  # 512 KB
 MAX_OUTPUT_BUFFER = 512 * 1024  # 512 KB
+MAX_CONCURRENT_RUNS = 4
+RUN_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_RUNS)
+
+
+class CompanionHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 def validate_cpp_source_for_compile(code):
@@ -449,6 +456,13 @@ def detect_compiler():
     return None
 
 class CompanionHandler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        try:
+            self.request.settimeout(15.0)
+        except Exception:
+            pass
+
     def send_security_headers(self, is_html=False):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -627,7 +641,20 @@ class CompanionHandler(BaseHTTPRequestHandler):
         if not self.require_auth():
             return
 
-        content_length = int(self.headers.get("Content-Length", 0))
+        raw_length = (self.headers.get("Content-Length") or "0").strip()
+        if not raw_length.isdigit():
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_security_headers(False)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            self.wfile.write(json.dumps({"success": False, "error": "Invalid Content-Length header."}).encode("utf-8"))
+            return
+        content_length = int(raw_length)
+        if content_length < 0:
+            self.send_json(400, {"success": False, "error": "Negative Content-Length is not permitted."})
+            return
         if content_length > MAX_PAYLOAD_SIZE:
             self.send_response(413)
             self.send_header("Content-Type", "application/json")
@@ -661,80 +688,86 @@ class CompanionHandler(BaseHTTPRequestHandler):
                     })
                     return
 
-                compiler_info = detect_compiler()
-                if not compiler_info:
-                    self.send_json(200, {
-                        "success": False,
-                        "compilerFound": False,
-                        "error": "No C++ compiler (g++ or clang++) detected on system PATH.\nPlease install MinGW-w64 or Clang to compile and run natively on this machine."
-                    })
+                if not RUN_SEMAPHORE.acquire(blocking=False):
+                    self.send_json(429, {"success": False, "error": "Server busy: too many concurrent compilation/execution jobs."})
                     return
-
-                compiler = compiler_info["cmd"]
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    src_path = os.path.join(tmpdir, "main.cpp")
-                    exe_name = "main.exe" if sys.platform == "win32" else "main.out"
-                    exe_path = os.path.join(tmpdir, exe_name)
-
-                    with open(src_path, "w", encoding="utf-8") as f:
-                        f.write(code)
-
-                    # Compile with process-tree timeout and incremental diagnostic cap
-                    compile_cmd = [compiler, "-std=c++17", "-Wall", "-O2", src_path, "-o", exe_path]
-                    comp_code, comp_out, comp_err, comp_timed_out, _ = run_process_with_limits(
-                        compile_cmd, stdin_text=None, timeout_sec=15, max_bytes=MAX_OUTPUT_BUFFER
-                    )
-                    if comp_timed_out:
+                try:
+                    compiler_info = detect_compiler()
+                    if not compiler_info:
                         self.send_json(200, {
                             "success": False,
-                            "compilerFound": True,
-                            "compiled": False,
-                            "compiler": compiler_info["display"],
-                            "compilerVersion": compiler_info["version"],
-                            "output": "Compilation timed out after 15 seconds.",
-                            "exitCode": 124
+                            "compilerFound": False,
+                            "error": "No C++ compiler (g++ or clang++) detected on system PATH.\nPlease install MinGW-w64 or Clang to compile and run natively on this machine."
                         })
                         return
 
-                    if comp_code != 0:
-                        err_out = sanitize_compiler_diagnostics(comp_err or comp_out or "Compilation failed", src_path, tmpdir)
+                    compiler = compiler_info["cmd"]
+                    with tempfile.TemporaryDirectory() as tmpdir:
+                        src_path = os.path.join(tmpdir, "main.cpp")
+                        exe_name = "main.exe" if sys.platform == "win32" else "main.out"
+                        exe_path = os.path.join(tmpdir, exe_name)
+
+                        with open(src_path, "w", encoding="utf-8") as f:
+                            f.write(code)
+
+                        # Compile with process-tree timeout and incremental diagnostic cap
+                        compile_cmd = [compiler, "-std=c++17", "-Wall", "-O2", src_path, "-o", exe_path]
+                        comp_code, comp_out, comp_err, comp_timed_out, _ = run_process_with_limits(
+                            compile_cmd, stdin_text=None, timeout_sec=15, max_bytes=MAX_OUTPUT_BUFFER
+                        )
+                        if comp_timed_out:
+                            self.send_json(200, {
+                                "success": False,
+                                "compilerFound": True,
+                                "compiled": False,
+                                "compiler": compiler_info["display"],
+                                "compilerVersion": compiler_info["version"],
+                                "output": "Compilation timed out after 15 seconds.",
+                                "exitCode": 124
+                            })
+                            return
+
+                        if comp_code != 0:
+                            err_out = sanitize_compiler_diagnostics(comp_err or comp_out or "Compilation failed", src_path, tmpdir)
+                            self.send_json(200, {
+                                "success": False,
+                                "compilerFound": True,
+                                "compiled": False,
+                                "compiler": compiler_info["display"],
+                                "compilerVersion": compiler_info["version"],
+                                "output": err_out,
+                                "exitCode": comp_code
+                            })
+                            return
+
+                        # Run binary with process-tree timeout and incremental output cap
+                        exec_start = time.time()
+                        run_code, run_out, run_err, timed_out, truncated = run_process_with_limits(
+                            [exe_path], stdin_text=stdin_data, timeout_sec=8, max_bytes=MAX_OUTPUT_BUFFER
+                        )
+                        duration_ms = round((time.time() - exec_start) * 1000)
+                        combined_output = run_out or ""
+                        if run_err:
+                            if combined_output and not combined_output.endswith("\n"):
+                                combined_output += "\n"
+                            combined_output += run_err
+                        if truncated:
+                            combined_output += "\n[Output truncated: maximum 512KB buffer reached]"
+                        if timed_out:
+                            combined_output += "\n[Execution terminated: Process timed out after 8 seconds (check for infinite loops)]."
+
                         self.send_json(200, {
-                            "success": False,
+                            "success": (not timed_out) and (run_code == 0),
                             "compilerFound": True,
-                            "compiled": False,
+                            "compiled": True,
                             "compiler": compiler_info["display"],
                             "compilerVersion": compiler_info["version"],
-                            "output": err_out,
-                            "exitCode": comp_code
+                            "output": combined_output,
+                            "exitCode": 124 if timed_out else (run_code or 0),
+                            "durationMs": duration_ms
                         })
-                        return
-
-                    # Run binary with process-tree timeout and incremental output cap
-                    exec_start = time.time()
-                    run_code, run_out, run_err, timed_out, truncated = run_process_with_limits(
-                        [exe_path], stdin_text=stdin_data, timeout_sec=8, max_bytes=MAX_OUTPUT_BUFFER
-                    )
-                    duration_ms = round((time.time() - exec_start) * 1000)
-                    combined_output = run_out or ""
-                    if run_err:
-                        if combined_output and not combined_output.endswith("\n"):
-                            combined_output += "\n"
-                        combined_output += run_err
-                    if truncated:
-                        combined_output += "\n[Output truncated: maximum 512KB buffer reached]"
-                    if timed_out:
-                        combined_output += "\n[Execution terminated: Process timed out after 8 seconds (check for infinite loops)]."
-
-                    self.send_json(200, {
-                        "success": (not timed_out) and (run_code == 0),
-                        "compilerFound": True,
-                        "compiled": True,
-                        "compiler": compiler_info["display"],
-                        "compilerVersion": compiler_info["version"],
-                        "output": combined_output,
-                        "exitCode": 124 if timed_out else (run_code or 0),
-                        "durationMs": duration_ms
-                    })
+                finally:
+                    RUN_SEMAPHORE.release()
                 return
             except Exception as e:
                 import traceback
@@ -823,7 +856,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
 def run():
     global BOUND_PORT
     server_address = (HOST, PORT)
-    httpd = HTTPServer(server_address, CompanionHandler)
+    httpd = CompanionHTTPServer(server_address, CompanionHandler)
     BOUND_PORT = httpd.server_address[1]
     write_runtime_token_file(BOUND_PORT)
     print("===========================================================")

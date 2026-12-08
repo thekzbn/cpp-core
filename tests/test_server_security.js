@@ -276,6 +276,25 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
     assert.strictEqual(payloadBlocked, true, "Oversized payload must be rejected or closed with 413");
     console.log("[PASS] Oversized payload blocked successfully.");
 
+    // Test 5a: Negative or invalid Content-Length rejection (HTTP request framing / DoS)
+    if (serverName.includes("Python")) {
+      const negLenRes = await makeRequest({
+        host: TEST_HOST,
+        port: testPort,
+        path: "/api/run-cpp",
+        method: "POST",
+        headers: {
+          Host: `localhost:${testPort}`,
+          Origin: `http://localhost:${testPort}`,
+          "X-Quing-Token": TEST_TOKEN,
+          "Content-Type": "application/json",
+          "Content-Length": "-5"
+        }
+      });
+      assert.strictEqual(negLenRes.statusCode, 400, "Negative Content-Length must be rejected with 400 Bad Request");
+      console.log("[PASS] Negative Content-Length rejected with 400 Bad Request.");
+    }
+
     // Test 5b: Block unsafe #include / preprocessor local file disclosure
     console.log("[Test 5b] Testing compiler diagnostic file disclosure protection...");
     const secretProbePath = path.join(TEST_WORKSPACE_ROOT, "secret_probe.txt");

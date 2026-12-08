@@ -35,6 +35,8 @@ const API_TOKEN = /^[A-Za-z0-9_-]{32,128}$/.test(envToken)
 
 const MAX_PAYLOAD_SIZE = 512 * 1024; // 512 KB
 const MAX_OUTPUT_BUFFER = 512 * 1024; // 512 KB
+const MAX_CONCURRENT_RUNS = 4;
+let activeCompileRuns = 0;
 
 function validateCppSourceForCompile(code) {
   // Collapse backslash-newline continuations so split preprocessor lines cannot bypass inspection
@@ -921,8 +923,23 @@ const server = http.createServer((req, res) => {
           return;
         }
 
+        if (activeCompileRuns >= MAX_CONCURRENT_RUNS) {
+          res.writeHead(429, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ success: false, error: "Server busy: too many concurrent compilation/execution jobs." }));
+          return;
+        }
+        activeCompileRuns++;
+        let slotReleased = false;
+        const releaseRunSlot = () => {
+          if (!slotReleased) {
+            slotReleased = true;
+            activeCompileRuns = Math.max(0, activeCompileRuns - 1);
+          }
+        };
+
         detectCompiler((compilerInfo) => {
           if (!compilerInfo) {
+            releaseRunSlot();
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify({
               success: false,
@@ -939,6 +956,7 @@ const server = http.createServer((req, res) => {
           const exePath = tempBase + (process.platform === "win32" ? ".exe" : "");
 
           const cleanup = () => {
+            releaseRunSlot();
             try { if (fs.existsSync(srcPath)) fs.unlinkSync(srcPath); } catch (e) {}
             try { if (fs.existsSync(exePath)) fs.unlinkSync(exePath); } catch (e) {}
           };
