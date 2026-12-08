@@ -1,81 +1,89 @@
 # Code of Conduct
 
-## Our standard
-
-C++ Core is an open-source project, and everyone interacting with it is expected to treat others with respect, regardless of their experience, background, or circumstances.
+Before the formal text, one rule that matters most in a project built for learners:
 
 **Being more experienced does not make you more important. Being less experienced does not make you less deserving of respect.**
 
-This applies to everyone involved in the project, including contributors, maintainers, people asking questions, people reporting bugs, and people who are still learning how to contribute to open-source software.
+Criticise work, not people. Explain rather than belittle. Not everyone has the same equipment, education, internet access or experience, and none of that reflects their ability or effort.
 
-## Expected behaviour
+## Our Pledge
 
-Everyone participating in this project is expected to:
+We as members, contributors, and maintainers of C++ Core pledge to make participation in our community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socioeconomic status, nationality, personal appearance, race, caste, colour, religion, or sexual identity and orientation.
 
-- **Treat people with equal respect, regardless of experience.** New developers, students, first-time contributors, and people unfamiliar with particular tools or conventions deserve the same basic courtesy as experienced professionals. Do not use someone's inexperience as a reason to dismiss, ridicule, patronise, or exclude them.
-- **Explain rather than belittle.** If someone makes a mistake, misunderstands something, or submits an imperfect contribution, address the actual problem. Explain what needs to change when appropriate. Do not turn an opportunity to teach into an opportunity to demonstrate superiority.
-- **Criticise work, not personal worth.** Technical disagreements, direct criticism, and rejection of contributions are all acceptable. Insults, humiliation, condescension, and attacks on someone's intelligence or competence are not.
-- **Treat people fairly regardless of personal characteristics or background.** Prejudice, discrimination, harassment, and exclusion based on identity, origin, nationality, ethnicity, race, religion, age, sex, disability, socioeconomic circumstances, or any other personal characteristic are not acceptable.
-- **Respect different levels of access and opportunity.** Not everyone has the same equipment, education, internet access, professional experience, or exposure to programming. Do not assume that someone's circumstances reflect their ability, effort, or potential.
-- **Engage in good faith.** Disagreement is welcome. Deliberately misrepresenting someone's position, provoking them, or using discussions to assert personal dominance is not.
-- **Respect people's time and boundaries.** Do not pressure contributors into unpaid work, demand immediate responses, or treat participation as an obligation.
-- **Accept accountability.** If someone explains that your conduct has been harmful or inappropriate, consider the criticism seriously and make a reasonable effort to address it.
+We pledge to act and interact in ways that contribute to an open, welcoming, diverse, inclusive, and healthy community.
 
-## Unacceptable behaviour
+## Our Standards
 
-The following behaviours are not acceptable in project spaces:
+Examples of behaviour that contributes to a positive environment:
 
-- Harassment, threats, intimidation, or personal attacks.
-- Discrimination or prejudice against any person or group.
-- Gatekeeping based on experience, credentials, qualifications, employment, education, or familiarity with particular technologies.
-- Treating beginner questions as inherently stupid, wasting people's time, or evidence that they do not belong in programming.
-- Mocking people for mistakes, basic misunderstandings, imperfect English, unfamiliarity with open-source conventions, or the quality of an early contribution.
-- Using seniority, technical knowledge, professional status, or contribution history to claim that another person deserves less respect or has less right to participate.
-- Deliberately discouraging newcomers, making them feel unwelcome, or setting unreasonable expectations to prevent them from contributing.
-- Dismissing someone's contribution without considering its substance because of who they are, where they come from, or how much experience they have.
-- Unwanted sexual attention, demeaning remarks, persistent personal contact after a request to stop, or other forms of harassment.
-- Publishing another person's private information without permission.
-- Retaliating against anyone who raises a concern or participates in an investigation.
+- Demonstrating empathy and kindness toward other people
+- Being respectful of differing opinions, viewpoints, and lived experiences
+- Giving and gracefully accepting constructive feedback
+- Accepting responsibility and apologising to those affected by our mistakes, and learning from the experience
+- Focusing on what is best not just for us as individuals, but for the overall community and the quality of the product
 
-This list is not exhaustive. Conduct that violates the spirit of these standards may also be addressed.
+Examples of unacceptable behaviour:
 
-## Technical standards are not personal hierarchies
+- The use of sexualised language or imagery, and sexual attention or advances of any kind
+- Trolling, insulting or derogatory comments, and personal or political attacks
+- Public or private harassment
+- Publishing others' private information, such as a physical or email address, without their explicit permission
+- Other conduct which could reasonably be considered inappropriate in a professional setting
 
-C++ Core values technical accuracy, maintainability, security, and thoughtful design. Contributions may be rejected, code may require substantial revision, and incorrect claims may be challenged directly.
+## Enforcement Responsibilities
 
-None of this requires disrespect.
+The project maintainer is responsible for clarifying and enforcing our standards of acceptable behaviour and will take appropriate and fair corrective action in response to any behaviour that is deemed inappropriate, threatening, offensive, or harmful.
 
-A contributor is not entitled to have their work accepted simply because they submitted it. Equally, a maintainer is not entitled to demean someone simply because they have the authority to reject it. Standards apply to the work; basic respect applies to the person.
-
-Experience should help people contribute more effectively and help others learn. It should never become an excuse to establish a hierarchy of human worth.
-
-## Enforcement
-
-Project maintainers are responsible for clarifying and enforcing these standards. They may remove inappropriate content, close discussions, reject contributions, temporarily restrict participation, or permanently exclude someone from project spaces when warranted by the severity or persistence of their behaviour.
-
-Responses will take the circumstances into account, including the nature of the conduct, its impact, whether it was repeated, and whether the person involved makes a genuine effort to address it. Serious misconduct may warrant immediate action.
-
-Maintainers are expected to follow this Code of Conduct themselves. Their position does not exempt them from its requirements.
-
-## Reporting
-
-If you experience or witness conduct that violates this Code of Conduct, contact the project maintainer privately by email:
-
-- **Personal email:** [thekzbn@proton.me](mailto:thekzbn@proton.me)
-- **University email:** [adeji-adeyale.2501598@stu.cu.edu.ng](mailto:adeji-adeyale.2501598@stu.cu.edu.ng)
-
-Include as much relevant context as you can comfortably provide. You are not required to confront the person involved before reporting a concern.
-
-Reports will be handled as discreetly as reasonably possible. Information will not be shared unnecessarily, and retaliation against anyone who raises a concern in good faith is prohibited.
+The maintainer has the right and responsibility to remove, edit, or reject comments, commits, code, wiki edits, issues, and other contributions that are not aligned to this Code of Conduct, and will communicate reasons for moderation decisions when appropriate.
 
 ## Scope
 
-This Code of Conduct applies to project spaces, including the repository, issues, pull requests, discussions, and other channels used for C++ Core activities. It also applies in other settings when someone's conduct is directly connected to their participation in the project.
+This Code of Conduct applies within all community spaces, and also applies when an individual is officially representing the community in public spaces. Examples of representing our project include using an official project email address, posting via an official social media account, or acting as an appointed representative at an online or offline event.
 
-## Final note
+## Enforcement
 
-C++ Core began as a personal project to learn C++. It is open-source because someone else might find it useful, learn from it, or help improve it.
+Instances of abusive, harassing, or otherwise unacceptable behaviour may be reported to the project maintainer at:
 
-People should be able to participate in that process without being made to feel inferior for being new, different, or still learning. Nobody arrives knowing everything, and nobody's experience gives them the right to make someone else feel small.
+**Email:** [thekzbn@proton.me](mailto:thekzbn@proton.me)
 
-**Contribute in good faith. Disagree respectfully. Help people learn. Never confuse knowing more about programming with being worth more as a person.**
+**GitHub:** [@thekzbn](https://github.com/thekzbn)
+
+All complaints will be reviewed and investigated promptly and fairly.
+
+The maintainer is obligated to respect the privacy and security of the reporter of any incident.
+
+## Enforcement Guidelines
+
+The maintainer will follow these Community Impact Guidelines in determining the consequences for any action deemed in violation of this Code of Conduct:
+
+### 1. Correction
+
+**Community Impact:** Use of inappropriate language or other behaviour deemed unprofessional or unwelcome in the community.
+
+**Consequence:** A private, written warning from the maintainer, providing clarity around the nature of the violation and an explanation of why the behaviour was inappropriate. A public apology may be requested.
+
+### 2. Warning
+
+**Community Impact:** A violation through a single incident or series of actions.
+
+**Consequence:** A warning with consequences for continued behaviour. No interaction with the people involved, including unsolicited interaction with those enforcing the Code of Conduct, for a specified period of time. This includes avoiding interactions in community spaces as well as external channels like social media. Violating these terms may lead to a temporary or permanent ban.
+
+### 3. Temporary Ban
+
+**Community Impact:** A serious violation of community standards, including sustained inappropriate behaviour.
+
+**Consequence:** A temporary ban from any sort of interaction or public communication with the community for a specified period of time. No public or private interaction with the people involved, including unsolicited interaction with those enforcing the Code of Conduct, is allowed during this period. Violating these terms may lead to a permanent ban.
+
+### 4. Permanent Ban
+
+**Community Impact:** Demonstrating a pattern of violation of community standards, including sustained inappropriate behaviour, harassment of an individual, or aggression toward or disparagement of classes of individuals.
+
+**Consequence:** A permanent ban from any sort of public interaction within the community.
+
+## Attribution
+
+This Code of Conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1, available at [https://www.contributor-covenant.org/version/2/1/code_of_conduct.html](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html).
+
+Community Impact Guidelines were inspired by [Mozilla's code of conduct enforcement ladder](https://github.com/mozilla/diversity).
+
+For answers to common questions about this code of conduct, see the FAQ at [https://www.contributor-covenant.org/faq](https://www.contributor-covenant.org/faq). Translations are available at [https://www.contributor-covenant.org/translations](https://www.contributor-covenant.org/translations).

@@ -6,7 +6,7 @@ C++ Core is a personal project I built to teach myself C++. I open-sourced it in
 
 ## What the project is
 
-C++ Core is a 30-lesson interactive C++ tutorial that runs as a static single-page web app. There is no framework, bundler, or package manager. The companion servers (`dev_server.js` and `dev_server.py`) use only built-in Node.js modules or Python's standard library.
+C++ Core is a 58-lesson interactive C++ tutorial that runs as a static single-page web app. There is no framework, bundler, or package manager. The companion servers (`dev_server.js` and `dev_server.py`) use only built-in Node.js modules or Python's standard library.
 
 The foundational curriculum follows the conceptual topic outline of Mike Dane's introductory C++ course published by freeCodeCamp, with original lesson explanations, interactive exercises, drills, and quizzes developed with assistance from Gemini 3.8 Flash and Claude Sonnet 4.6 (Thinking). The capstone projects are adapted from work by Luis Foster.
 
@@ -35,48 +35,57 @@ The foundational curriculum follows the conceptual topic outline of Mike Dane's 
 
 1. Fork the repository.
 2. Create a branch with a name that describes the change, such as `fix/clang-detection-windows` or `lesson/correct-module-9-example`.
-3. Test your changes. Run `node dev_server.js` or `python dev_server.py`, open [http://localhost:8000](http://localhost:8000), and check that nothing is broken.
-4. Format your commit messages according to the repository convention below.
-5. Open a pull request explaining what you changed and why. For bug fixes, include the OS and browser you tested on.
+3. Run the tests with `node tests/run.js`. CI runs the same command on Windows and Ubuntu for every pull request. For interface or lesson changes, also run `node dev_server.js` or `python dev_server.py`, open [http://localhost:8000](http://localhost:8000), and check the affected lessons.
+4. Update the documentation your change affects (see below).
+5. Format your commits using the convention below.
+6. Open a pull request using the template. For bug fixes, include the OS and browser you tested on.
 
 ---
 
-## Commit Message Convention
+## Documentation
 
-All commits in this repository must follow this structured format:
+Every change updates the documentation it affects: the README, technical references, setup steps, the changelog and these agent instructions. If a change has no documentation impact, say so in the pull request and explain why. Do not make filler documentation edits to satisfy this rule.
+
+User-facing changes also get an entry under `Unreleased` in [CHANGELOG.md](CHANGELOG.md). Write docs, commits and lesson copy following [WRITING.md](WRITING.md).
+
+---
+
+## Commit and pull request format
+
+Every commit and pull request uses this format:
 
 ```text
-<tag>(<scope>): <commit title>
+<type>(<scope>): <short outcome summary>
 
-Message:
-- <what the changes were for: motivation / purpose>
-- <what the changes were for: user or technical benefit>
+Why this change was made:
+<One or two paragraphs: the problem, root cause or request, and what the change achieves for the user or the project.>
 
-Changes:
-- <what changes there were: specific file or logic modifications>
-- <what changes there were: additions or removals>
+Changes made:
+<One sentence on the approach.>
+- <What changed and why> ([+] path/to/added-file)
+- <What changed and why> ([:] path/to/changed-file)
+- <What changed and why> ([-] path/to/removed-file)
 ```
 
-### Tags
-- `feat`: New feature or user-facing capability
-- `fix`: Bug fix or error resolution
-- `docs`: Documentation, README, or case study changes
-- `style`: Interface or CSS styling conforming to Quing `slate`
-- `refactor`: Code improvements with no behavior changes
-- `chore`: Tooling, build scripts, or repo maintenance
+`[+]` marks an added file, `[:]` a changed file and `[-]` a removed file. Each item says what changed and why, not just the path.
+
+Types: `feat` (new capability), `fix` (bug fix), `docs` (documentation only), `style` (visual or formatting changes with no behaviour change), `refactor` (code changes with no behaviour change), `test` (tests only), `ci` (workflows and automation), `chore` (tooling and maintenance).
+
+Pull requests use the same headings, plus a **Verification** section that lists exactly what was run and what was checked by hand.
 
 ### Example
+
 ```text
 feat(toolchain): add portable GCC setup assistant
 
-Message:
-- Streamline local toolchain onboarding for beginners on Windows
-- Remove manual PATH configuration friction and heavy MSYS2 requirements
+Why this change was made:
+Beginners on Windows had to install MSYS2 and edit PATH before they could compile anything, and many gave up before the first lesson. A portable compiler that installs from inside the app removes that step.
 
-Changes:
-- Add /api/setup/action endpoint in dev_server.js for portable w64devkit downloads
-- Add in-app Setup Assistant dialog to Workspace panel
-- Update compiler detection order to prioritize local portable toolchain
+Changes made:
+The companion server downloads and unpacks w64devkit, and the Workspace panel gets a button to start it.
+- Add a streaming /api/setup/action endpoint for portable w64devkit downloads ([:] dev_server.js)
+- Add the setup assistant dialog to the Workspace panel ([:] src/ui/dialogs.js)
+- Check the portable toolchain first during compiler detection ([:] src/compiler/toolchain.js)
 ```
 
 ---
@@ -86,6 +95,8 @@ Changes:
 You can open `index.html` directly in a browser without installing anything. Native C++ compilation requires a compatible compiler. To run the companion server, you will also need Node.js or Python.
 
 **Windows**
+
+The easiest route is the **Install Portable GCC** button in the app's Workspace panel. To install a compiler yourself instead:
 
 ```powershell
 winget install -e --id MSYS2.MSYS2
@@ -130,7 +141,7 @@ The UI follows Quing's `slate` design language. Before making visual changes, re
 
 ## Issues
 
-Open a GitHub Issue for bugs, questions, or suggestions. I am a student, so response times may vary.
+Open a GitHub Issue for bugs, questions, or suggestions. I am a student, so response times may vary. Report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ---
 

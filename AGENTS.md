@@ -1,8 +1,43 @@
 # AGENTS.md
 
-This project adheres to the official **Quing** brand style guide (`slate` design language), intentional interface design principles, and local-first execution standards:
+Instructions for AI agents and contributors working on C++ Core. `CLAUDE.md` imports this file, so edit this one only.
 
-## Brand & Interface Principles (Quing `slate`)
+## What this project is
+
+C++ Core is a 58-lesson interactive C++ tutorial that runs as a static single-page web app with no framework, bundler or package manager. Code runs through the learner's own `g++` or `clang++` via a zero-dependency companion server (`dev_server.js` or `dev_server.py`), or falls back to an in-browser simulator.
+
+## Documentation rule
+
+Every change updates the documentation it affects: the README, technical references, setup steps, the changelog and these agent instructions. If a change has no documentation impact, say so in the pull request and explain why. Do not make filler documentation edits to satisfy this rule.
+
+## Commit and pull request format
+
+Every commit and pull request uses this format:
+
+```text
+<type>(<scope>): <short outcome summary>
+
+Why this change was made:
+<One or two paragraphs: the problem, root cause or request, and what the change achieves for the user or the project.>
+
+Changes made:
+<One sentence on the approach.>
+- <What changed and why> ([+] path/to/added-file)
+- <What changed and why> ([:] path/to/changed-file)
+- <What changed and why> ([-] path/to/removed-file)
+```
+
+`[+]` marks an added file, `[:]` a changed file and `[-]` a removed file. Each item says what changed and why, not just the path.
+
+Types: `feat` (new capability), `fix` (bug fix), `docs` (documentation only), `style` (visual or formatting changes with no behaviour change), `refactor` (code changes with no behaviour change), `test` (tests only), `ci` (workflows and automation), `chore` (tooling and maintenance).
+
+Pull requests use the same headings, plus a **Verification** section that lists exactly what was run and what was checked by hand.
+
+## Writing rules
+
+Follow [WRITING.md](WRITING.md) for all prose: docs, commit messages, pull requests and lesson copy. In particular, never use em dashes.
+
+## Brand and interface rules (Quing `slate`)
 - Company identity: **Quing** (title case). Design language: **slate** (all-lowercase). Product: **learn.quing** / **Quing learn**.
 - Minimal, serious, and deliberate: nothing moves or is colored unless required. Ornament is absent.
 - Avoid default UI tropes: no brutalism, no editorial styling, no dashboard metric grids, no glassmorphism, no card-wrapped layouts.
@@ -30,36 +65,32 @@ This project adheres to the official **Quing** brand style guide (`slate` design
   - Non-essential motion uses `cubic-bezier(0.57, -0.01, 0.21, 0.89)` with duration `0.5s`, removed under `prefers-reduced-motion`.
 - Links are colored `--end` and never underlined.
 - Custom theme-based scrollbars matching active contrast tokens.
-- Native File System Access API and companion server for direct local project folder synchronization without downloads folder redirection; server-side VS Code writes are canonically confined inside the authorized `~/cpp_projects` root (`QUING_WORKSPACE_ROOT`), block symlink traversal and silent overwrites, and invoke VS Code with `shell: false`.
 - No label, badge, or eyebrow above headings (per `/think` skill precedence).
 - Beginner-first explanations with clear transitional notes for learners coming from a C background.
 
-## Execution Architecture & Tradeoffs
-- **Primary Execution Engine (Local Native Companion Server & Desktop App):**
-  - Prioritizes user privacy, zero telemetry, and true parity with production compilers (`g++` / `clang++`).
-  - Native Windows desktop launcher (`Quing C++ Core.exe`) compiled with built-in .NET `csc.exe` (and locally self-signed with Authenticode via `build_app.bat`; GitHub releases are currently unsigned and verified via SLSA build provenance attestations and `.sha256` checksums), verifying extracted payload SHA-256 hashes and rejecting reparse points on every launch, spawning `dev_server.js` on ephemeral port `0` (`QUING_READY`) with a per-launch `QUING_API_TOKEN`, and authenticating the server via `/api/status` HMAC-SHA256 proof before opening the browser.
-  - Zero-dependency companion servers (`dev_server.js` and `dev_server.py`) bound strictly to loopback (`127.0.0.1`, `::1`, or `localhost`), enforcing exact-port `Host` and `Origin` allowlists, TCP peer verification, per-launch `X-Quing-Token` authentication, minimal sanitized status responses, an explicit public-asset static allowlist (blocking `.git`, dotfiles, and symlinks), and `X-Frame-Options: DENY` / CSP framing protection.
-  - Safe execution: validates `#include` directives to permit only standard `<header>` includes (blocking local file disclosure via compiler diagnostics), compiles with `-std=c++17 -Wall -O2` using `shell: false`, isolates temporary artifacts in OS temp directories with automatic cleanup and diagnostic path redaction, enforces streaming 512 KB output caps and a 4-job execution concurrency limit (`429`) in both servers (with `ThreadingHTTPServer`, socket timeouts, and strict `Content-Length` validation in Python), and terminates the full process tree on an 8-second execution watchdog timer.
-- **Offline / Standalone Fallback:**
-  - If the companion server is offline or no native compiler is on PATH, the client gracefully falls back to the in-browser simulator, which executes transpiled code inside an opaque-origin sandboxed `<iframe>` (`sandbox="allow-scripts"`, `connect-src 'none'`) while the main page enforces `script-src 'self'` CSP and numeric `apiPort` validation.
-  - The UI explicitly communicates execution mode via the `#compilerBadge` in the terminal header.
-  - Both native execution and simulator support full `std::cin` / `std::getline` streams with buffer clearing (`cin.ignore()`).
-- **Toolchain Onboarding:**
-  - First-time setup friction is minimized through an interactive 1-click in-app setup assistant (supporting zero-install portable GCC `w64devkit` v1.23.0 with pinned SHA-256 verification, archive entry validation, staged extraction, and a server-side setup concurrency lock, plus `winget` installs for LLVM and VS Code with `shell: false`), backed by package manager commands (`winget`, `brew`, `apt`) surfaced directly inside the Workspace modal and README.
-  - Code blocks and editor include line numbers with synchronized gutters.
-  - Mobile header automatically collapses navigation preferences into a dedicated Slate settings drawer.
+## Execution architecture
 
-## Commit Message Convention
-All commits must follow this structure:
-```text
-<tag>(<scope>): <commit title>
+- **Native execution (primary).** The companion servers keep code on the learner's machine and use a real compiler. They bind to loopback only and require a per-launch token. The full list of security controls lives in [SECURITY.md](SECURITY.md); keep it current whenever server, launcher or simulator behaviour changes.
+- **Compilation.** Only standard `<header>` includes are allowed. Code compiles with `-std=c++17 -Wall -O2` using `shell: false` in an OS temp directory that is cleaned up afterwards. Output is capped at 512 KB, at most 4 jobs run at once (`429` beyond that), and an 8-second watchdog kills the whole process tree.
+- **VS Code sync.** Server-side writes stay inside `~/cpp_projects` (or `QUING_WORKSPACE_ROOT`), only `.cpp`/`.h`/`.hpp` files are written, symlinks are refused, existing files return `409` instead of being overwritten, and VS Code is spawned with `shell: false`. In the browser, the File System Access API lets learners bind a local folder directly.
+- **Windows launcher.** `Quing C++ Core.exe` is built with the .NET `csc.exe`. Local builds via `build_app.bat` are self-signed; GitHub releases are unsigned and verified with SLSA provenance attestations and `.sha256` checksums. The launcher verifies its extracted files, starts `dev_server.js` with a per-launch token and checks the server's HMAC proof before opening the browser.
+- **Browser storage depends on the port.** Completed lessons, the workspace root and preferences are kept in `localStorage` (`src/core/storage.js`), which is scoped to the origin including the port. Any change to how the launcher or servers pick a port changes whether learners keep their progress. Check this before touching port handling.
+- **Simulator fallback.** When the companion server is offline or no compiler is on `PATH`, transpiled code runs in an opaque-origin `<iframe sandbox="allow-scripts">`. The page CSP is `script-src 'self'`. `#compilerBadge` in the terminal header always shows which mode is active. Both modes support `std::cin`, `std::getline` and `cin.ignore()`.
+- **Toolchain setup.** The Workspace modal offers one-click installs: portable GCC (`w64devkit` 1.23.0, SHA-256 pinned, staged extraction, one setup at a time) and `winget` installs for LLVM and VS Code. README lists the `winget`, `brew` and `apt` commands for manual setup.
+- **Interface details.** Code blocks and the editor have line numbers with synchronized gutters. On mobile, the header moves preferences into a settings drawer.
 
-Message:
-- <what the changes were for: motivation / purpose>
-- <what the changes were for: benefits / context>
+## How to verify a change
 
-Changes:
-- <what changes there were: specific file or logic modifications>
-- <what changes there were: additions or removals>
+```bash
+node tests/run.js
 ```
-Tags: `feat`, `fix`, `docs`, `style`, `refactor`, `chore`.
+
+CI runs the same command on Windows and Ubuntu for every pull request. For interface changes, also start `node dev_server.js`, open http://localhost:8000 and check the affected lessons in both native and simulator mode.
+
+## Repository and release safety
+
+- Work on a branch and deliver through a pull request. Do not commit directly to `main`.
+- Do not force-push or rewrite history that has already been pushed.
+- Do not change repository visibility or create duplicate repositories.
+- Do not deploy, publish a release or announce a launch without the owner's explicit approval.
+- Follow [RELEASING.md](RELEASING.md) for versions and tags. Never move or reuse a published tag.
