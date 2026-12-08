@@ -37,7 +37,10 @@
   async function checkCompanionServer() {
     var compilerBadge = document.getElementById("compilerBadge");
     try {
-      var resp = await fetch(window.QuingApp.apiBase + "/api/system-status");
+      var authHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(false)
+        : {};
+      var resp = await fetch(window.QuingApp.apiBase + "/api/system-status", { headers: authHeaders });
       if (resp.ok) {
         var data = await resp.json();
 
@@ -98,6 +101,27 @@
     }
   }
 
+  function setSetupButtonsDisabled(disabled) {
+    [
+      btnInstallPortableGcc,
+      btnInstallLlvm,
+      btnInstallVscode,
+      firstRunBtnInstallGcc,
+      firstRunBtnInstallLlvm,
+      firstRunBtnInstallVscode
+    ].forEach(function (btn) {
+      if (btn) btn.disabled = Boolean(disabled);
+    });
+  }
+
+  async function readSetupErrorMessage(resp) {
+    try {
+      var errData = await resp.json();
+      if (errData && errData.error) return errData.error;
+    } catch (_) {}
+    return "Server returned HTTP " + resp.status;
+  }
+
   async function runSetupAction(actionName, title) {
     if (!setupTerminalBox || !setupTerminalLog) return;
     setupTerminalBox.classList.remove("hidden");
@@ -105,16 +129,20 @@
     setupTerminalStatus.textContent = "Running...";
     setupTerminalStatus.className = "terminal-status-running";
     setupTerminalLog.textContent = "Starting " + title + "...\n";
+    setSetupButtonsDisabled(true);
 
     try {
+      var postHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(true)
+        : { "Content-Type": "application/json" };
       var resp = await fetch(window.QuingApp.apiBase + "/api/setup/action", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: postHeaders,
         body: JSON.stringify({ action: actionName })
       });
 
       if (!resp.ok) {
-        setupTerminalLog.textContent += "\nError: Server returned HTTP " + resp.status;
+        setupTerminalLog.textContent += "\nError: " + (await readSetupErrorMessage(resp));
         setupTerminalStatus.textContent = "Error";
         setupTerminalStatus.className = "terminal-status-idle";
         return;
@@ -139,6 +167,8 @@
       setupTerminalLog.textContent += "\nNetwork/Execution Error: " + err.message;
       setupTerminalStatus.textContent = "Error";
       setupTerminalStatus.className = "terminal-status-idle";
+    } finally {
+      setSetupButtonsDisabled(false);
     }
   }
 
@@ -150,7 +180,10 @@
     if (!isApp || setupCompleted || !firstRunAppDialog) return;
 
     try {
-      var resp = await fetch(window.QuingApp.apiBase + "/api/system-status");
+      var authHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(false)
+        : {};
+      var resp = await fetch(window.QuingApp.apiBase + "/api/system-status", { headers: authHeaders });
       if (resp.ok) {
         var data = await resp.json();
 
@@ -188,13 +221,24 @@
     firstRunTerminalStatus.textContent = "Running...";
     firstRunTerminalStatus.className = "terminal-status-running";
     firstRunTerminalLog.textContent = "Starting " + title + "...\n";
+    setSetupButtonsDisabled(true);
 
     try {
+      var postHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(true)
+        : { "Content-Type": "application/json" };
       var resp = await fetch(window.QuingApp.apiBase + "/api/setup/action", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: postHeaders,
         body: JSON.stringify({ action: actionName })
       });
+
+      if (!resp.ok) {
+        firstRunTerminalLog.textContent += "\nError: " + (await readSetupErrorMessage(resp));
+        firstRunTerminalStatus.textContent = "Error";
+        firstRunTerminalStatus.className = "terminal-status-idle";
+        return;
+      }
 
       var reader = resp.body.getReader();
       var decoder = new TextDecoder("utf-8");
@@ -208,7 +252,11 @@
       firstRunTerminalStatus.textContent = "Completed";
       firstRunTerminalStatus.className = "terminal-status-success";
       checkCompanionServer();
-      var resp2 = await fetch(window.QuingApp.apiBase + "/api/system-status");
+      var resp2 = await fetch(window.QuingApp.apiBase + "/api/system-status", {
+        headers: window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+          ? window.QuingApp.getApiHeaders(false)
+          : {}
+      });
       if (resp2.ok) {
         var d2 = await resp2.json();
         if (d2.compiler && firstRunCompilerActions) {
@@ -226,6 +274,8 @@
       firstRunTerminalLog.textContent += "\nError: " + err.message;
       firstRunTerminalStatus.textContent = "Error";
       firstRunTerminalStatus.className = "terminal-status-idle";
+    } finally {
+      setSetupButtonsDisabled(false);
     }
   }
 

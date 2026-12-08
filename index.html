@@ -2,13 +2,9 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <script>
-    (function () {
-      var apiPort = new URLSearchParams(window.location.search).get("apiPort") || "8000";
-      window.QuingApp = window.QuingApp || {};
-      window.QuingApp.apiBase = "http://localhost:" + apiPort;
-    })();
-  </script>
+  <meta name="quing-api-token" content="">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://rsms.me https://fonts.googleapis.com; font-src 'self' https://rsms.me https://fonts.gstatic.com data:; img-src 'self' https://cdn.thekzbn.name.ng data:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <script src="src/core/bootstrap.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>C++ Core || learn.quing</title>
   <!-- Quing Slate Typography: Inter Variable via rsms + JetBrains Mono -->
@@ -27,7 +23,7 @@
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
       </button>
       <a href="#" class="brand-link" title="C++ Core || learn.quing">
-        <img src="https://cdn.thekzbn.name.ng/assets/img/Quing%20Logo.svg" alt="Quing Logo" class="brand-logo" onerror="this.style.display='none'">
+        <img src="https://cdn.thekzbn.name.ng/assets/img/Quing%20Logo.svg" alt="Quing Logo" class="brand-logo">
         <span class="brand-company">C++ Core</span>
         <span class="brand-pipe">||</span>
         <span class="brand-product">learn.quing</span>
@@ -106,12 +102,12 @@
       <p class="dialog-desc">Set your local folder where C++ projects and lesson code files will be stored. When you click "Open in VS Code", files are saved directly into this folder without touching your Downloads folder.</p>
 
       <div class="form-group">
-        <label for="workspaceRootInput">Local Projects Folder Path</label>
+        <label for="workspaceRootInput">Local Projects Folder / Subfolder</label>
         <div class="input-with-button">
-          <input type="text" id="workspaceRootInput" placeholder="e.g. C:\Users\Username\cpp_projects" autocomplete="off">
+          <input type="text" id="workspaceRootInput" placeholder="Leave blank for ~/cpp_projects or enter a subfolder" autocomplete="off">
           <button id="saveWorkspaceBtn" class="btn primary-btn">Save Path</button>
         </div>
-        <p class="field-hint">Configured path: <span id="currentRootDisplay">C:\cpp_projects</span></p>
+        <p class="field-hint">Configured path: <span id="currentRootDisplay">~/cpp_projects (Default authorized root)</span></p>
 
         <div style="margin-top: 0.85rem;">
           <button id="pickFolderBtn" class="action-btn" type="button" title="Link directly to a local folder with the browser File System API">

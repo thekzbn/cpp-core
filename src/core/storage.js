@@ -6,7 +6,7 @@
     JSON.parse(localStorage.getItem("cpp_completed_lessons") || "[]")
   );
   var workspaceRoot =
-    localStorage.getItem("cpp_workspace_root") || "C:\\cpp_projects";
+    localStorage.getItem("cpp_workspace_root") || "";
   var directoryHandle = null;
   var currentLessonIndex = 0;
 
@@ -36,7 +36,25 @@
     localStorage.setItem("cpp_workspace_root", val);
   }
 
+  function getApiToken() {
+    var meta = document.querySelector('meta[name="quing-api-token"]');
+    return meta ? (meta.getAttribute("content") || "").trim() : "";
+  }
+
+  function getApiHeaders(includeJsonContentType) {
+    var headers = {};
+    if (includeJsonContentType !== false) {
+      headers["Content-Type"] = "application/json";
+    }
+    var token = getApiToken();
+    if (token) {
+      headers["X-Quing-Token"] = token;
+    }
+    return headers;
+  }
+
   window.QuingApp = window.QuingApp || {};
+  window.QuingApp.getApiHeaders = getApiHeaders;
   window.QuingApp.storage = {
     get completedLessons() { return completedLessons; },
     get workspaceRoot() { return workspaceRoot; },
@@ -47,6 +65,8 @@
     addCompleted: addCompleted,
     removeCompleted: removeCompleted,
     hasCompleted: hasCompleted,
-    setWorkspaceRoot: setWorkspaceRoot
+    setWorkspaceRoot: setWorkspaceRoot,
+    getApiToken: getApiToken,
+    getApiHeaders: getApiHeaders
   };
 })();

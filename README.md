@@ -32,9 +32,9 @@ C++ Core is a 58-lesson interactive tutorial that runs in the browser. You write
 
 There is no frontend framework, bundler, or `npm install` requirement. The application is built with HTML, CSS, and JavaScript. Two alternative, zero-dependency companion servers are provided: one in Node.js and one in Python.
 
-**Native execution (recommended).** The companion server receives submitted code, writes it to a temporary directory, compiles it using your installed C++ toolchain, and returns the output to the browser. The compiler is invoked with `-std=c++17 -Wall -O2`. An eight-second watchdog terminates processes that exceed the execution limit. If a compatible compiler cannot be found, the server reports this clearly.
+**Native execution (recommended).** The companion server binds strictly to loopback (`127.0.0.1`), validates exact-port `Host` and `Origin` headers, authenticates API requests with a per-launch random token (`X-Quing-Token`), serves only an explicit allowlist of public app assets (blocking `.git`, dotfiles, directory listings, and symlinks), and sets anti-framing headers (`X-Frame-Options: DENY`, `frame-ancestors 'none'`). It receives submitted code, validates `#include` directives to allow only standard angle-bracket `<header>` includes (preventing local file disclosure via compiler diagnostics), writes it to a temporary directory, compiles it using your installed C++ toolchain (`-std=c++17 -Wall -O2`), redacts temporary paths from diagnostics, and returns the output to the browser without exposing local installation paths. An eight-second watchdog terminates the entire process tree for jobs that exceed the execution limit, both Node.js and Python servers stream output incrementally up to the 512 KB cap and enforce a 4-job execution concurrency limit (`429`), and the Python server uses `ThreadingHTTPServer` with socket timeouts and strict `Content-Length` validation. If a compatible compiler cannot be found, the server reports this clearly.
 
-**Browser simulation.** When the companion server is unavailable, the platform switches automatically to a client-side simulator. It supports straightforward examples but does not reproduce every compiler behaviour. Use native execution when you need to test code against a real C++ compiler.
+**Browser simulation.** When the companion server is unavailable, the platform switches automatically to a client-side simulator that executes transpiled code inside an opaque-origin sandboxed `<iframe>` (`sandbox="allow-scripts"`, `connect-src 'none'`) while the main application enforces a strict `script-src 'self'` Content Security Policy and numeric `apiPort` validation. It supports straightforward examples but does not reproduce every compiler behaviour. Use native execution when you need to test code against a real C++ compiler.
 
 Additional features include:
 
@@ -42,9 +42,9 @@ Additional features include:
 - Interactive standard input support (`std::cin` & `std::getline`) in the browser simulator, including stream buffer clearing with `cin.ignore()`.
 - Fill-in-the-blank code drills based on real C++ templates, with immediate validation.
 - Multiple-choice quizzes with explanations at the end of each lesson.
-- A local workspace folder configured through the **Workspace** button in the navigation bar, with an **Open in VS Code** option for lesson files.
+- A local workspace folder configured through the **Workspace** button in the navigation bar, with an **Open in VS Code** option that writes safe `.cpp`/`.h`/`.hpp` files strictly inside the authorized `~/cpp_projects` root (or `QUING_WORKSPACE_ROOT`), prompts before overwriting existing files, and launches VS Code without invoking a shell.
 - Self-contained Windows launcher that bundles the app, companion server, and Node.js runtime; it can run from any folder without adjacent project files. The release launcher is currently unsigned.
-- In-app 1-click toolchain setup for portable GCC (`w64devkit` ~35MB), LLVM Clang, and VS Code.
+- In-app 1-click toolchain setup for portable GCC (`w64devkit` v1.23.0, ~76MB archive, SHA-256 verified and path-checked before staged extraction, protected by an exclusive setup lock), LLVM Clang, and VS Code.
 - Direct `.cpp` export for any lesson.
 - Light and dark themes with persistent preferences and mobile-responsive settings drawer.
 - Multiple accent colours, including `dodgerblue`, `tomato`, `emerald`, and `violet`, built on the Quing `slate` foundation.
@@ -171,7 +171,7 @@ You can open **`index.html`** directly in any web browser (Chrome, Firefox, Safa
 ### 2. Windows (Desktop App & 1-Click Pipeline Setup)
 
 1. Double-click **`Quing C++ Core.exe`** from any folder.
-   - The executable contains the app files, companion server, and Node.js runtime. It prepares these files in your local app data folder, then opens the tutorial in a browser app window. You do not need `dev_server.js` or Node.js beside the executable.
+   - The executable contains the app files, companion server, and Node.js runtime. On every launch it checks for reparse-point tampering, verifies the SHA-256 integrity of each extracted file against its embedded resource, starts the companion server on an ephemeral loopback port (`QUING_PORT=0`) with a per-launch `QUING_API_TOKEN`, verifies the server's HMAC proof before opening the browser, and opens the tutorial in a browser app window. You do not need `dev_server.js` or Node.js beside the executable.
    - A C++ compiler is still needed for native compilation. Without one, the browser simulator remains available.
    - If you prefer to start the server manually, run `start_server.bat` from the project folder; that option uses your installed Node.js.
 2. In the navigation bar, click **Workspace**:

@@ -54,7 +54,7 @@
     var theme = window.QuingApp.theme;
 
     if (workspaceRootInput) workspaceRootInput.value = storage.workspaceRoot;
-    if (currentRootDisplay) currentRootDisplay.textContent = storage.workspaceRoot;
+    if (currentRootDisplay) currentRootDisplay.textContent = storage.workspaceRoot || "~/cpp_projects (Default authorized root)";
 
     if (pickFolderBtn) {
       pickFolderBtn.addEventListener("click", async function () {
@@ -99,12 +99,10 @@
     if (saveWorkspaceBtn) {
       saveWorkspaceBtn.addEventListener("click", function () {
         var val = workspaceRootInput ? workspaceRootInput.value.trim() : "";
-        if (val) {
-          storage.setWorkspaceRoot(val);
-          if (currentRootDisplay) currentRootDisplay.textContent = val;
-          showToast("Saved root folder: " + val);
-          if (workspaceDialog) workspaceDialog.close();
-        }
+        storage.setWorkspaceRoot(val);
+        if (currentRootDisplay) currentRootDisplay.textContent = val || "~/cpp_projects (Default authorized root)";
+        showToast(val ? ("Saved workspace path: " + val) : "Reset workspace path to ~/cpp_projects.");
+        if (workspaceDialog) workspaceDialog.close();
       });
     }
 
@@ -120,21 +118,42 @@
 
         // 1. Try companion server API first
         try {
+          var postHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+            ? window.QuingApp.getApiHeaders(true)
+            : { "Content-Type": "application/json" };
+          var requestBody = {
+            rootDir: storage.workspaceRoot,
+            fileName: fileName,
+            code: code
+          };
           var resp = await fetch(window.QuingApp.apiBase + "/api/open-vscode", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              rootDir: storage.workspaceRoot,
-              fileName: fileName,
-              code: code
-            })
+            headers: postHeaders,
+            body: JSON.stringify(requestBody)
           });
 
+          if (resp.status === 409) {
+            var conflictData = await resp.json();
+            if (conflictData && conflictData.exists && window.confirm(fileName + " already exists in your workspace. Overwrite it?")) {
+              requestBody.overwrite = true;
+              resp = await fetch(window.QuingApp.apiBase + "/api/open-vscode", {
+                method: "POST",
+                headers: postHeaders,
+                body: JSON.stringify(requestBody)
+              });
+            } else {
+              showToast("Cancelled: existing " + fileName + " was not overwritten.");
+              return;
+            }
+          }
+
+          var data = await resp.json();
           if (resp.ok) {
-            var data = await resp.json();
-            showToast("Saved " + data.targetPath + " and opened in VS Code.");
+            showToast(data.message || ("Saved " + data.targetPath + " and opened in VS Code."));
             return;
           }
+          showToast("Workspace write denied: " + (data.error || ("HTTP " + resp.status)));
+          return;
         } catch (err) {
           // Companion server not running, fallback to browser methods
         }
@@ -153,8 +172,18 @@
           }
         }
 
-        // 3. Trigger VS Code URI protocol handler
-        var cleanRoot = storage.workspaceRoot.replace(/\\/g, "/");
+        // 3. Trigger VS Code URI protocol handler only when an absolute local folder is configured
+        var configuredRoot = (storage.workspaceRoot || "").trim();
+        var isAbsoluteRoot = /^[A-Za-z]:[\\/]/.test(configuredRoot) || configuredRoot.startsWith("/");
+        if (wroteDirectly && !isAbsoluteRoot) {
+          showToast("Saved " + fileName + " directly into your linked folder!");
+          return;
+        }
+        if (!isAbsoluteRoot) {
+          showToast("Start the companion server or click 'Browse & Link Folder Directly' in Settings to save and open " + fileName + ".");
+          return;
+        }
+        var cleanRoot = configuredRoot.replace(/\\/g, "/");
         var formattedPath = cleanRoot.startsWith("/") ? cleanRoot : "/" + cleanRoot;
         var uri = "vscode://file" + formattedPath + "/" + fileName;
 

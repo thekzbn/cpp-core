@@ -30,22 +30,22 @@ This project adheres to the official **Quing** brand style guide (`slate` design
   - Non-essential motion uses `cubic-bezier(0.57, -0.01, 0.21, 0.89)` with duration `0.5s`, removed under `prefers-reduced-motion`.
 - Links are colored `--end` and never underlined.
 - Custom theme-based scrollbars matching active contrast tokens.
-- Native File System Access API and companion server for direct local project folder synchronization without downloads folder redirection.
+- Native File System Access API and companion server for direct local project folder synchronization without downloads folder redirection; server-side VS Code writes are canonically confined inside the authorized `~/cpp_projects` root (`QUING_WORKSPACE_ROOT`), block symlink traversal and silent overwrites, and invoke VS Code with `shell: false`.
 - No label, badge, or eyebrow above headings (per `/think` skill precedence).
 - Beginner-first explanations with clear transitional notes for learners coming from a C background.
 
 ## Execution Architecture & Tradeoffs
 - **Primary Execution Engine (Local Native Companion Server & Desktop App):**
   - Prioritizes user privacy, zero telemetry, and true parity with production compilers (`g++` / `clang++`).
-  - Native Windows desktop launcher (`Quing C++ Core.exe`) compiled with built-in .NET `csc.exe` and digitally signed with Authenticode.
-  - Zero-dependency companion servers (`dev_server.js` and `dev_server.py`) with streaming installation endpoint (`/api/setup/action`).
-  - Safe execution: compiles with `-std=c++17 -Wall -O2`, isolates temporary artifacts in OS temp directories with automatic cleanup, and enforces an 8-second execution watchdog timer to prevent infinite loops.
+  - Native Windows desktop launcher (`Quing C++ Core.exe`) compiled with built-in .NET `csc.exe` (and locally self-signed with Authenticode via `build_app.bat`; GitHub releases are currently unsigned and verified via SLSA build provenance attestations and `.sha256` checksums), verifying extracted payload SHA-256 hashes and rejecting reparse points on every launch, spawning `dev_server.js` on ephemeral port `0` (`QUING_READY`) with a per-launch `QUING_API_TOKEN`, and authenticating the server via `/api/status` HMAC-SHA256 proof before opening the browser.
+  - Zero-dependency companion servers (`dev_server.js` and `dev_server.py`) bound strictly to loopback (`127.0.0.1`, `::1`, or `localhost`), enforcing exact-port `Host` and `Origin` allowlists, TCP peer verification, per-launch `X-Quing-Token` authentication, minimal sanitized status responses, an explicit public-asset static allowlist (blocking `.git`, dotfiles, and symlinks), and `X-Frame-Options: DENY` / CSP framing protection.
+  - Safe execution: validates `#include` directives to permit only standard `<header>` includes (blocking local file disclosure via compiler diagnostics), compiles with `-std=c++17 -Wall -O2` using `shell: false`, isolates temporary artifacts in OS temp directories with automatic cleanup and diagnostic path redaction, enforces streaming 512 KB output caps and a 4-job execution concurrency limit (`429`) in both servers (with `ThreadingHTTPServer`, socket timeouts, and strict `Content-Length` validation in Python), and terminates the full process tree on an 8-second execution watchdog timer.
 - **Offline / Standalone Fallback:**
-  - If the companion server is offline or no native compiler is on PATH, the client gracefully falls back to the in-browser simulator.
+  - If the companion server is offline or no native compiler is on PATH, the client gracefully falls back to the in-browser simulator, which executes transpiled code inside an opaque-origin sandboxed `<iframe>` (`sandbox="allow-scripts"`, `connect-src 'none'`) while the main page enforces `script-src 'self'` CSP and numeric `apiPort` validation.
   - The UI explicitly communicates execution mode via the `#compilerBadge` in the terminal header.
   - Both native execution and simulator support full `std::cin` / `std::getline` streams with buffer clearing (`cin.ignore()`).
 - **Toolchain Onboarding:**
-  - First-time setup friction is minimized through an interactive 1-click in-app setup assistant (supporting zero-install portable GCC `w64devkit`, LLVM, and VS Code), backed by package manager commands (`winget`, `brew`, `apt`) surfaced directly inside the Workspace modal and README.
+  - First-time setup friction is minimized through an interactive 1-click in-app setup assistant (supporting zero-install portable GCC `w64devkit` v1.23.0 with pinned SHA-256 verification, archive entry validation, staged extraction, and a server-side setup concurrency lock, plus `winget` installs for LLVM and VS Code with `shell: false`), backed by package manager commands (`winget`, `brew`, `apt`) surfaced directly inside the Workspace modal and README.
   - Code blocks and editor include line numbers with synchronized gutters.
   - Mobile header automatically collapses navigation preferences into a dedicated Slate settings drawer.
 
