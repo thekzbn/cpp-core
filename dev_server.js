@@ -36,6 +36,50 @@ const API_TOKEN = /^[A-Za-z0-9_-]{32,128}$/.test(envToken)
 const MAX_PAYLOAD_SIZE = 512 * 1024; // 512 KB
 const MAX_OUTPUT_BUFFER = 512 * 1024; // 512 KB
 
+function validateCppSourceForCompile(code) {
+  // Collapse backslash-newline continuations so split preprocessor lines cannot bypass inspection
+  const unfolded = String(code || "").replace(/\\\r?\n/g, " ");
+  if (/(?:^|\n)\s*#\s*(?:embed|include_next|import)\b/i.test(unfolded)) {
+    return "Blocked unsafe preprocessor directive (#embed, #include_next, or #import is not permitted).";
+  }
+  if (/\.incbin\b/i.test(unfolded)) {
+    return "Blocked unsafe inline assembly directive (.incbin is not permitted).";
+  }
+  const includeRegex = /(?:^|\n)\s*#\s*include\b([^\n]*)/g;
+  let match;
+  while ((match = includeRegex.exec(unfolded)) !== null) {
+    const arg = match[1].replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/, "").trim();
+    if (!/^<[A-Za-z0-9_+.-]+>$/.test(arg)) {
+      return `Blocked unsafe #include directive: "${arg || "(empty)"}". Only standard <header> includes without path separators or quotes are permitted.`;
+    }
+  }
+  return null;
+}
+
+function sanitizeCompilerDiagnostics(text, srcPath, tempDir) {
+  let out = String(text || "");
+  if (srcPath) out = out.split(srcPath).join("main.cpp");
+  if (tempDir) out = out.split(tempDir).join(".");
+  if (out.length > MAX_OUTPUT_BUFFER) {
+    out = out.slice(0, MAX_OUTPUT_BUFFER) + "\n[Diagnostics truncated: maximum 512KB buffer reached]";
+  }
+  return out.trim();
+}
+
+function terminateProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === "win32") {
+    try {
+      execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { shell: false, windowsHide: true }, () => {});
+    } catch (_) {}
+  } else {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch (_) {}
+  }
+  try { child.kill("SIGKILL"); } catch (_) {}
+}
+
 function normalizeFsPath(p) {
   return process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
 }
@@ -863,6 +907,20 @@ const server = http.createServer((req, res) => {
           return;
         }
 
+        const unsafeReason = validateCppSourceForCompile(code);
+        if (unsafeReason) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({
+            success: false,
+            compilerFound: true,
+            compiled: false,
+            compiler: "security-policy",
+            output: unsafeReason,
+            exitCode: 1
+          }));
+          return;
+        }
+
         detectCompiler((compilerInfo) => {
           if (!compilerInfo) {
             res.writeHead(200, { "Content-Type": "application/json" });
@@ -887,11 +945,63 @@ const server = http.createServer((req, res) => {
 
           fs.writeFileSync(srcPath, code, "utf-8");
 
-          const compileStart = Date.now();
-          execFile(compiler, ["-std=c++17", "-Wall", "-O2", srcPath, "-o", exePath], { timeout: 15000, shell: false }, (compileErr, compileStdout, compileStderr) => {
-            if (compileErr) {
+          const compileChild = spawn(compiler, ["-std=c++17", "-Wall", "-O2", srcPath, "-o", exePath], {
+            shell: false,
+            windowsHide: true,
+            detached: process.platform !== "win32"
+          });
+          let compileStdout = "";
+          let compileStderr = "";
+          let compileTimedOut = false;
+          let compileTruncated = false;
+
+          const compileWatchdog = setTimeout(() => {
+            compileTimedOut = true;
+            terminateProcessTree(compileChild);
+          }, 15000);
+
+          compileChild.stdout.on("data", (chunk) => {
+            if (compileStdout.length < MAX_OUTPUT_BUFFER) {
+              compileStdout += chunk.toString("utf-8", 0, MAX_OUTPUT_BUFFER - compileStdout.length);
+              if (compileStdout.length >= MAX_OUTPUT_BUFFER && !compileTruncated) {
+                compileTruncated = true;
+                terminateProcessTree(compileChild);
+              }
+            }
+          });
+
+          compileChild.stderr.on("data", (chunk) => {
+            if (compileStderr.length < MAX_OUTPUT_BUFFER) {
+              compileStderr += chunk.toString("utf-8", 0, MAX_OUTPUT_BUFFER - compileStderr.length);
+              if (compileStderr.length >= MAX_OUTPUT_BUFFER && !compileTruncated) {
+                compileTruncated = true;
+                terminateProcessTree(compileChild);
+              }
+            }
+          });
+
+          compileChild.on("error", (compileErr) => {
+            clearTimeout(compileWatchdog);
+            cleanup();
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+              success: false,
+              compilerFound: true,
+              compiled: false,
+              compiler: compilerInfo.display,
+              compilerVersion: compilerInfo.version,
+              output: sanitizeCompilerDiagnostics(compileErr.message, srcPath, os.tmpdir()),
+              exitCode: 1
+            }));
+          });
+
+          compileChild.on("close", (compileCode) => {
+            clearTimeout(compileWatchdog);
+            if (compileTimedOut || compileCode !== 0) {
               cleanup();
-              const fullError = (compileStderr || compileStdout || compileErr.message).trim();
+              const rawErr = compileTimedOut
+                ? "Compilation timed out after 15 seconds."
+                : (compileStderr || compileStdout || "Compilation failed");
               res.writeHead(200, { "Content-Type": "application/json" });
               res.end(JSON.stringify({
                 success: false,
@@ -899,26 +1009,25 @@ const server = http.createServer((req, res) => {
                 compiled: false,
                 compiler: compilerInfo.display,
                 compilerVersion: compilerInfo.version,
-                output: fullError,
-                exitCode: compileErr.code || 1
+                output: sanitizeCompilerDiagnostics(rawErr, srcPath, os.tmpdir()),
+                exitCode: compileTimedOut ? 124 : (compileCode || 1)
               }));
               return;
             }
 
             // Binary compiled successfully -> Execute with safety timeout and buffer limit
             const execStart = Date.now();
-            const child = spawn(exePath, [], { windowsHide: true });
+            const child = spawn(exePath, [], {
+              shell: false,
+              windowsHide: true,
+              detached: process.platform !== "win32"
+            });
             let stdoutData = "";
             let stderrData = "";
             let timedOut = false;
             let outputTruncated = false;
 
-            const terminateChild = () => {
-              if (process.platform === "win32") {
-                try { execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { shell: false }, () => {}); } catch (_) {}
-              }
-              try { child.kill("SIGKILL"); } catch (_) {}
-            };
+            const terminateChild = () => terminateProcessTree(child);
 
             const watchdog = setTimeout(() => {
               timedOut = true;

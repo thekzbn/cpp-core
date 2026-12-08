@@ -15,6 +15,7 @@ import stat
 import time
 import shutil
 import atexit
+import signal
 import hashlib
 import secrets
 import tempfile
@@ -50,6 +51,141 @@ API_TOKEN = _env_token if re.fullmatch(r"[A-Za-z0-9_-]{32,128}", _env_token) els
 
 MAX_PAYLOAD_SIZE = 512 * 1024  # 512 KB
 MAX_OUTPUT_BUFFER = 512 * 1024  # 512 KB
+
+
+def validate_cpp_source_for_compile(code):
+    unfolded = re.sub(r"\\\r?\n", " ", str(code or ""))
+    if re.search(r"(?:^|\n)\s*#\s*(?:embed|include_next|import)\b", unfolded, re.IGNORECASE):
+        return "Blocked unsafe preprocessor directive (#embed, #include_next, or #import is not permitted)."
+    if re.search(r"\.incbin\b", unfolded, re.IGNORECASE):
+        return "Blocked unsafe inline assembly directive (.incbin is not permitted)."
+    for match in re.finditer(r"(?:^|\n)\s*#\s*include\b([^\n]*)", unfolded):
+        arg = re.sub(r"/\*[\s\S]*?\*/", "", match.group(1))
+        arg = re.sub(r"//.*$", "", arg).strip()
+        if not re.match(r"^<[A-Za-z0-9_+.-]+>$", arg):
+            display_arg = arg or "(empty)"
+            return (
+                f'Blocked unsafe #include directive: "{display_arg}". '
+                "Only standard <header> includes without path separators or quotes are permitted."
+            )
+    return None
+
+
+def sanitize_compiler_diagnostics(text, src_path, temp_dir):
+    out = str(text or "")
+    if src_path:
+        out = out.replace(src_path, "main.cpp")
+    if temp_dir:
+        out = out.replace(temp_dir, ".")
+    if len(out) > MAX_OUTPUT_BUFFER:
+        out = out[:MAX_OUTPUT_BUFFER] + "\n[Diagnostics truncated: maximum 512KB buffer reached]"
+    return out.strip()
+
+
+def terminate_process_tree(proc):
+    if proc is None or proc.pid is None:
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                check=False,
+            )
+        except Exception:
+            pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def run_process_with_limits(cmd, stdin_text=None, timeout_sec=8, max_bytes=MAX_OUTPUT_BUFFER):
+    popen_kwargs = {
+        "stdin": subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+
+    stdout_chunks = []
+    stderr_chunks = []
+    state = {"total_bytes": 0, "truncated": False, "timed_out": False}
+    lock = threading.Lock()
+
+    def read_stream(stream, target_list):
+        try:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                with lock:
+                    remaining = max_bytes - state["total_bytes"]
+                    if remaining > 0:
+                        slice_bytes = chunk[:remaining]
+                        target_list.append(slice_bytes)
+                        state["total_bytes"] += len(slice_bytes)
+                    if state["total_bytes"] >= max_bytes and not state["truncated"]:
+                        state["truncated"] = True
+                        terminate_process_tree(proc)
+                        break
+        except Exception:
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    t_out = threading.Thread(target=read_stream, args=(proc.stdout, stdout_chunks), daemon=True)
+    t_err = threading.Thread(target=read_stream, args=(proc.stderr, stderr_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    if stdin_text is not None and proc.stdin is not None:
+        try:
+            formatted = stdin_text if stdin_text.endswith("\n") or stdin_text == "" else stdin_text + "\n"
+            proc.stdin.write(formatted.encode("utf-8"))
+            proc.stdin.flush()
+        except Exception:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+
+    def on_timeout():
+        with lock:
+            state["timed_out"] = True
+        terminate_process_tree(proc)
+
+    timer = threading.Timer(timeout_sec, on_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        exit_code = proc.wait()
+    finally:
+        timer.cancel()
+
+    t_out.join(timeout=1.0)
+    t_err.join(timeout=1.0)
+
+    stdout_str = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+    stderr_str = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+    return exit_code, stdout_str, stderr_str, state["timed_out"], state["truncated"]
 
 def normalize_fs_path(p):
     abs_p = os.path.abspath(p)
@@ -513,6 +649,18 @@ class CompanionHandler(BaseHTTPRequestHandler):
                     self.send_json(400, {"success": False, "error": "No C++ code provided."})
                     return
 
+                unsafe_reason = validate_cpp_source_for_compile(code)
+                if unsafe_reason:
+                    self.send_json(200, {
+                        "success": False,
+                        "compilerFound": True,
+                        "compiled": False,
+                        "compiler": "security-policy",
+                        "output": unsafe_reason,
+                        "exitCode": 1
+                    })
+                    return
+
                 compiler_info = detect_compiler()
                 if not compiler_info:
                     self.send_json(200, {
@@ -531,22 +679,25 @@ class CompanionHandler(BaseHTTPRequestHandler):
                     with open(src_path, "w", encoding="utf-8") as f:
                         f.write(code)
 
-                    # Compile
+                    # Compile with process-tree timeout and incremental diagnostic cap
                     compile_cmd = [compiler, "-std=c++17", "-Wall", "-O2", src_path, "-o", exe_path]
-                    try:
-                        comp_res = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=15)
-                    except subprocess.TimeoutExpired:
+                    comp_code, comp_out, comp_err, comp_timed_out, _ = run_process_with_limits(
+                        compile_cmd, stdin_text=None, timeout_sec=15, max_bytes=MAX_OUTPUT_BUFFER
+                    )
+                    if comp_timed_out:
                         self.send_json(200, {
                             "success": False,
                             "compilerFound": True,
                             "compiled": False,
+                            "compiler": compiler_info["display"],
+                            "compilerVersion": compiler_info["version"],
                             "output": "Compilation timed out after 15 seconds.",
-                            "exitCode": 1
+                            "exitCode": 124
                         })
                         return
 
-                    if comp_res.returncode != 0:
-                        err_out = (comp_res.stderr or comp_res.stdout or "Compilation failed").strip()
+                    if comp_code != 0:
+                        err_out = sanitize_compiler_diagnostics(comp_err or comp_out or "Compilation failed", src_path, tmpdir)
                         self.send_json(200, {
                             "success": False,
                             "compilerFound": True,
@@ -554,50 +705,36 @@ class CompanionHandler(BaseHTTPRequestHandler):
                             "compiler": compiler_info["display"],
                             "compilerVersion": compiler_info["version"],
                             "output": err_out,
-                            "exitCode": comp_res.returncode
+                            "exitCode": comp_code
                         })
                         return
 
-                    # Run binary with safety limits
+                    # Run binary with process-tree timeout and incremental output cap
                     exec_start = time.time()
-                    try:
-                        run_res = subprocess.run(
-                            [exe_path],
-                            input=stdin_data,
-                            capture_output=True,
-                            text=True,
-                            timeout=8
-                        )
-                        duration_ms = round((time.time() - exec_start) * 1000)
-                        combined_output = run_res.stdout or ""
-                        if run_res.stderr:
-                            if combined_output and not combined_output.endswith("\n"):
-                                combined_output += "\n"
-                            combined_output += run_res.stderr
+                    run_code, run_out, run_err, timed_out, truncated = run_process_with_limits(
+                        [exe_path], stdin_text=stdin_data, timeout_sec=8, max_bytes=MAX_OUTPUT_BUFFER
+                    )
+                    duration_ms = round((time.time() - exec_start) * 1000)
+                    combined_output = run_out or ""
+                    if run_err:
+                        if combined_output and not combined_output.endswith("\n"):
+                            combined_output += "\n"
+                        combined_output += run_err
+                    if truncated:
+                        combined_output += "\n[Output truncated: maximum 512KB buffer reached]"
+                    if timed_out:
+                        combined_output += "\n[Execution terminated: Process timed out after 8 seconds (check for infinite loops)]."
 
-                        if len(combined_output) > MAX_OUTPUT_BUFFER:
-                            combined_output = combined_output[:MAX_OUTPUT_BUFFER] + "\n[Output truncated: maximum 512KB buffer reached]"
-
-                        self.send_json(200, {
-                            "success": run_res.returncode == 0,
-                            "compilerFound": True,
-                            "compiled": True,
-                            "compiler": compiler_info["display"],
-                            "compilerVersion": compiler_info["version"],
-                            "output": combined_output,
-                            "exitCode": run_res.returncode,
-                            "durationMs": duration_ms
-                        })
-                    except subprocess.TimeoutExpired:
-                        self.send_json(200, {
-                            "success": False,
-                            "compilerFound": True,
-                            "compiled": True,
-                            "compiler": compiler_info["display"],
-                            "output": "[Execution terminated: Process timed out after 8 seconds (check for infinite loops)].",
-                            "exitCode": 124,
-                            "durationMs": 8000
-                        })
+                    self.send_json(200, {
+                        "success": (not timed_out) and (run_code == 0),
+                        "compilerFound": True,
+                        "compiled": True,
+                        "compiler": compiler_info["display"],
+                        "compilerVersion": compiler_info["version"],
+                        "output": combined_output,
+                        "exitCode": 124 if timed_out else (run_code or 0),
+                        "durationMs": duration_ms
+                    })
                 return
             except Exception as e:
                 import traceback

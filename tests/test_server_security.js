@@ -276,6 +276,44 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
     assert.strictEqual(payloadBlocked, true, "Oversized payload must be rejected or closed with 413");
     console.log("[PASS] Oversized payload blocked successfully.");
 
+    // Test 5b: Block unsafe #include / preprocessor local file disclosure
+    console.log("[Test 5b] Testing compiler diagnostic file disclosure protection...");
+    const secretProbePath = path.join(TEST_WORKSPACE_ROOT, "secret_probe.txt");
+    fs.writeFileSync(secretProbePath, "QUING_SECRET_DIAGNOSTIC_MARKER_9911\n", "utf-8");
+    const unsafeCodes = [
+      `#include "${secretProbePath.replace(/\\/g, "/")}"\nint main() { return 0; }`,
+      `#include </etc/passwd>\nint main() { return 0; }`,
+      `#include <../secret_probe.txt>\nint main() { return 0; }`,
+      `#include_next <iostream>\nint main() { return 0; }`,
+      `#define HDR "${secretProbePath.replace(/\\/g, "/")}"\n#include HDR\nint main() { return 0; }`
+    ];
+    for (const badCode of unsafeCodes) {
+      const badRes = await makeRequest({
+        host: TEST_HOST,
+        port: testPort,
+        path: "/api/run-cpp",
+        method: "POST",
+        headers: {
+          Host: `localhost:${testPort}`,
+          Origin: `http://localhost:${testPort}`,
+          "X-Quing-Token": TEST_TOKEN,
+          "Content-Type": "application/json"
+        }
+      }, JSON.stringify({ code: badCode, stdin: "" }));
+      assert.strictEqual(badRes.statusCode, 200);
+      const parsedBad = JSON.parse(badRes.body);
+      assert.strictEqual(parsedBad.compiled, false, "Unsafe #include must not compile");
+      assert(
+        !String(parsedBad.output || "").includes("QUING_SECRET_DIAGNOSTIC_MARKER_9911"),
+        "Compiler diagnostics must never disclose local file contents"
+      );
+      assert(
+        String(parsedBad.output || "").includes("Blocked unsafe"),
+        "Unsafe preprocessor directive must be explicitly blocked"
+      );
+    }
+    console.log("[PASS] Compiler diagnostic local file disclosure blocked.");
+
     // Test 6: Path Traversal Protection in /api/open-vscode
     console.log("[Test 6] Testing path traversal rejection in /api/open-vscode...");
     const traversalRes = await makeRequest({
