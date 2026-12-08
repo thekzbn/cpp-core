@@ -214,16 +214,24 @@ def is_reparse_or_symlink(p):
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     return bool(file_attrs & reparse_flag)
 
+def has_reparse_or_symlink_ancestor(path):
+    current = os.path.abspath(path)
+    while True:
+        if os.path.exists(current) and is_reparse_or_symlink(current):
+            return True
+        parent = os.path.dirname(current)
+        if not parent or parent == current:
+            break
+        current = parent
+    return False
+
 def get_trusted_workspace_root():
     configured = os.environ.get("QUING_WORKSPACE_ROOT", "").strip()
     root_candidate = os.path.abspath(configured) if configured else os.path.join(os.path.expanduser("~"), "cpp_projects")
     os.makedirs(root_candidate, exist_ok=True)
-    if is_reparse_or_symlink(root_candidate) or not os.path.isdir(root_candidate):
-        raise RuntimeError("Trusted workspace root cannot be a symbolic link or non-directory.")
-    real_root = os.path.realpath(root_candidate)
-    if normalize_fs_path(real_root) != normalize_fs_path(root_candidate):
+    if has_reparse_or_symlink_ancestor(root_candidate) or not os.path.isdir(root_candidate):
         raise RuntimeError("Trusted workspace root cannot traverse symbolic links or junctions.")
-    return real_root
+    return os.path.realpath(root_candidate)
 
 TRUSTED_WORKSPACE_ROOT = get_trusted_workspace_root()
 
