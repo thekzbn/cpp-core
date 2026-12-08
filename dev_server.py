@@ -20,8 +20,8 @@ import secrets
 import tempfile
 import threading
 import subprocess
-from urllib.parse import urlparse
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from urllib.parse import urlparse, unquote
+from http.server import HTTPServer, BaseHTTPRequestHandler
 
 raw_port = os.environ.get("QUING_PORT", "8000").strip()
 try:
@@ -117,6 +117,63 @@ def resolve_safe_workspace_target(requested_root, raw_file_name):
         return (403, None, "Forbidden: Resolved workspace directory is outside the authorized root.")
 
     return (200, os.path.join(real_dir, raw_file_name), None)
+
+REAL_WORKSPACE_DIR = os.path.realpath(WORKSPACE_DIR)
+ALLOWED_ROOT_ASSETS = {"index.html", "style.css", "app.js", "lessons.js", "simulator.js"}
+PY_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".ttf": "font/ttf",
+    ".ttc": "font/collection",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".otf": "font/otf"
+}
+
+def is_allowed_static_rel_path(rel_posix):
+    if not rel_posix or "\\" in rel_posix or "\x00" in rel_posix:
+        return False
+    parts = rel_posix.split("/")
+    if any((not seg or seg in (".", "..") or seg.startswith(".")) for seg in parts):
+        return False
+    if len(parts) == 1:
+        return parts[0] in ALLOWED_ROOT_ASSETS
+    if parts[0] == "src":
+        return os.path.splitext(rel_posix)[1].lower() == ".js"
+    if parts[0] == "fonts":
+        return os.path.splitext(rel_posix)[1].lower() in (".ttf", ".ttc", ".woff", ".woff2", ".otf")
+    return False
+
+def resolve_safe_static_file(raw_req_path):
+    decoded = unquote(raw_req_path)
+    if decoded == "/":
+        decoded = "/index.html"
+    if not decoded.startswith("/") or "\\" in decoded or "\x00" in decoded:
+        return (403, None, None, b"Forbidden")
+    rel_posix = decoded[1:]
+    if not is_allowed_static_rel_path(rel_posix):
+        return (403, None, None, b"Forbidden")
+
+    segments = rel_posix.split("/")
+    cursor = REAL_WORKSPACE_DIR
+    for idx, seg in enumerate(segments):
+        cursor = os.path.join(cursor, seg)
+        if not os.path.lexists(cursor):
+            return (404, None, None, b"Not Found")
+        if is_reparse_or_symlink(cursor):
+            return (403, None, None, b"Forbidden")
+        if idx < len(segments) - 1 and not os.path.isdir(cursor):
+            return (404, None, None, b"Not Found")
+        if idx == len(segments) - 1 and not os.path.isfile(cursor):
+            return (403, None, None, b"Forbidden")
+
+    real_target = os.path.realpath(cursor)
+    expected_target = os.path.join(REAL_WORKSPACE_DIR, *segments)
+    if not is_path_inside_base(real_target, REAL_WORKSPACE_DIR) or normalize_fs_path(real_target) != normalize_fs_path(expected_target):
+        return (403, None, None, b"Forbidden")
+
+    return (200, real_target, rel_posix, None)
 
 def detect_vscode():
     if os.name == "nt":
@@ -255,9 +312,17 @@ def detect_compiler():
                 pass
     return None
 
-class CompanionHandler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=WORKSPACE_DIR, **kwargs)
+class CompanionHandler(BaseHTTPRequestHandler):
+    def send_security_headers(self, is_html=False):
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        if is_html:
+            self.send_header(
+                "Content-Security-Policy",
+                "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+            )
 
     def check_security(self):
         # 0. Verify actual TCP peer is loopback
@@ -265,6 +330,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
         if not is_loopback_remote_address(client_ip):
             self.send_response(403)
             self.send_header("Content-Type", "application/json")
+            self.send_security_headers(False)
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
@@ -276,6 +342,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
         if not is_loopback_host(host):
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
+            self.send_security_headers(False)
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
@@ -287,6 +354,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
         if origin and not is_allowed_loopback_origin(origin):
             self.send_response(403)
             self.send_header("Content-Type", "application/json")
+            self.send_security_headers(False)
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
@@ -304,6 +372,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
     def send_json(self, status_code, data, extra_headers=None):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
+        self.send_security_headers(False)
         origin = self.headers.get("Origin")
         if origin and is_allowed_loopback_origin(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -362,39 +431,44 @@ class CompanionHandler(SimpleHTTPRequestHandler):
             })
             return
 
-        # Ensure static file serving stays within WORKSPACE_DIR
-        if req_path == "/":
-            req_path = "/index.html"
-        safe_path = os.path.abspath(os.path.join(WORKSPACE_DIR, "." + req_path))
-        normalized_workspace = os.path.abspath(WORKSPACE_DIR)
-        if not (safe_path.startswith(normalized_workspace + os.sep) or safe_path == normalized_workspace):
-            self.send_response(403)
+        # Static file serving with explicit public-asset allowlist and symlink-free containment
+        status_code, safe_path, rel_posix, err_body = resolve_safe_static_file(req_path)
+        if status_code != 200:
+            self.send_response(status_code)
             self.send_header("Content-Type", "text/plain")
+            self.send_security_headers(False)
             self.end_headers()
-            self.wfile.write(b"Forbidden")
+            self.wfile.write(err_body)
             return
 
-        if req_path == "/index.html" and os.path.isfile(safe_path):
+        ext = os.path.splitext(safe_path)[1].lower()
+        content_type = PY_MIME_TYPES.get(ext, "application/octet-stream")
+        is_html = rel_posix == "index.html"
+
+        if is_html:
             with open(safe_path, "r", encoding="utf-8") as f:
                 html = f.read()
-            injected = re.sub(
+            body = re.sub(
                 r'<meta\s+name=["\']quing-api-token["\']\s+content=["\'][^"\']*["\']\s*>',
                 f'<meta name="quing-api-token" content="{API_TOKEN}">',
                 html,
                 count=1,
                 flags=re.IGNORECASE
             ).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(injected)))
-            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
-            self.send_header("Pragma", "no-cache")
-            self.send_header("Expires", "0")
-            self.end_headers()
-            self.wfile.write(injected)
-            return
+        else:
+            with open(safe_path, "rb") as f:
+                body = f.read()
 
-        super().do_GET()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_security_headers(is_html)
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        self.end_headers()
+        self.wfile.write(body)
+        return
 
     def do_POST(self):
         if not self.check_security():

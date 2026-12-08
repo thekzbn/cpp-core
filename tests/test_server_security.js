@@ -390,6 +390,50 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
     assert.strictEqual(staticTraversalRes.statusCode, 403, "Static file path traversal must be rejected with 403");
     console.log("[PASS] Static file traversal rejected with 403 Forbidden.");
 
+    // Test 7b: Block .git exposure, repo internals, directory listing, symlink/junction traversal, and verify security headers
+    console.log("[Test 7b] Testing .git block, asset allowlist, symlink protection, and framing headers...");
+    for (const blockedPath of ["/.git/config", "/.git/", "/dev_server.js", "/dev_server.py", "/src/", "/README.md"]) {
+      const blockedRes = await makeRequest({
+        host: TEST_HOST,
+        port: testPort,
+        path: blockedPath,
+        method: "GET",
+        headers: { Host: `localhost:${testPort}` }
+      });
+      assert.strictEqual(blockedRes.statusCode, 403, `Sensitive or non-public path ${blockedPath} must return 403`);
+    }
+
+    const indexRes = await makeRequest({
+      host: TEST_HOST,
+      port: testPort,
+      path: "/",
+      method: "GET",
+      headers: { Host: `localhost:${testPort}` }
+    });
+    assert.strictEqual(indexRes.statusCode, 200, "GET / must return 200 OK");
+    assert.strictEqual(indexRes.headers["x-frame-options"], "DENY", "X-Frame-Options: DENY must be present");
+    assert.strictEqual(indexRes.headers["x-content-type-options"], "nosniff", "X-Content-Type-Options: nosniff must be present");
+    assert(
+      (indexRes.headers["content-security-policy"] || "").includes("frame-ancestors 'none'"),
+      "HTML response must include frame-ancestors 'none' CSP"
+    );
+
+    const junctionPath = path.join(__dirname, "..", "fonts", "_sec_test_junction");
+    try {
+      fs.symlinkSync(TEST_WORKSPACE_ROOT, junctionPath, process.platform === "win32" ? "junction" : "dir");
+      const junctionRes = await makeRequest({
+        host: TEST_HOST,
+        port: testPort,
+        path: "/fonts/_sec_test_junction/test.ttf",
+        method: "GET",
+        headers: { Host: `localhost:${testPort}` }
+      });
+      assert.strictEqual(junctionRes.statusCode, 403, "Symlink/junction traversal inside public folder must return 403");
+    } finally {
+      try { fs.rmSync(junctionPath, { recursive: true, force: true }); } catch (_) {}
+    }
+    console.log("[PASS] .git metadata block, asset allowlist, symlink rejection, and framing headers verified.");
+
     console.log(`[SUMMARY] ${serverName}: ALL 7 SECURITY TESTS PASSED!`);
   } finally {
     try {

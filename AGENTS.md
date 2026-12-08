@@ -38,7 +38,7 @@ This project adheres to the official **Quing** brand style guide (`slate` design
 - **Primary Execution Engine (Local Native Companion Server & Desktop App):**
   - Prioritizes user privacy, zero telemetry, and true parity with production compilers (`g++` / `clang++`).
   - Native Windows desktop launcher (`Quing C++ Core.exe`) compiled with built-in .NET `csc.exe` and digitally signed with Authenticode.
-  - Zero-dependency companion servers (`dev_server.js` and `dev_server.py`) bound strictly to loopback (`127.0.0.1`, `::1`, or `localhost`), enforcing exact-port `Host` and `Origin` allowlists, TCP peer verification, and per-launch `X-Quing-Token` authentication with minimal sanitized status responses.
+  - Zero-dependency companion servers (`dev_server.js` and `dev_server.py`) bound strictly to loopback (`127.0.0.1`, `::1`, or `localhost`), enforcing exact-port `Host` and `Origin` allowlists, TCP peer verification, per-launch `X-Quing-Token` authentication, minimal sanitized status responses, an explicit public-asset static allowlist (blocking `.git`, dotfiles, and symlinks), and `X-Frame-Options: DENY` / CSP framing protection.
   - Safe execution: compiles with `-std=c++17 -Wall -O2`, isolates temporary artifacts in OS temp directories with automatic cleanup, and enforces an 8-second execution watchdog timer to prevent infinite loops.
 - **Offline / Standalone Fallback:**
   - If the companion server is offline or no native compiler is on PATH, the client gracefully falls back to the in-browser simulator.

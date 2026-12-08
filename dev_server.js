@@ -236,8 +236,96 @@ const MIME_TYPES = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
+  ".ttf": "font/ttf",
+  ".ttc": "font/collection",
+  ".woff": "font/woff",
   ".woff2": "font/woff2"
 };
+
+const REAL_WORKSPACE_DIR = fs.realpathSync(WORKSPACE_DIR);
+const ALLOWED_ROOT_ASSETS = new Set([
+  "index.html",
+  "style.css",
+  "app.js",
+  "lessons.js",
+  "simulator.js"
+]);
+
+function isAllowedStaticRelativePath(relPosix) {
+  if (!relPosix || relPosix.includes("\\") || relPosix.includes("\0")) return false;
+  const parts = relPosix.split("/");
+  if (parts.some(seg => !seg || seg === "." || seg === ".." || seg.startsWith("."))) {
+    return false;
+  }
+  if (parts.length === 1) {
+    return ALLOWED_ROOT_ASSETS.has(parts[0]);
+  }
+  if (parts[0] === "src") {
+    return path.posix.extname(relPosix).toLowerCase() === ".js";
+  }
+  if (parts[0] === "fonts") {
+    const ext = path.posix.extname(relPosix).toLowerCase();
+    return ext === ".ttf" || ext === ".ttc" || ext === ".woff" || ext === ".woff2" || ext === ".otf";
+  }
+  return false;
+}
+
+function resolveSafeStaticFile(rawReqPath) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawReqPath);
+  } catch (_) {
+    return { status: 400, error: "Bad Request" };
+  }
+  if (decoded === "/") decoded = "/index.html";
+  if (!decoded.startsWith("/") || decoded.includes("\\") || decoded.includes("\0")) {
+    return { status: 403, error: "Forbidden" };
+  }
+  const relPosix = decoded.slice(1);
+  if (!isAllowedStaticRelativePath(relPosix)) {
+    return { status: 403, error: "Forbidden" };
+  }
+
+  const segments = relPosix.split("/");
+  let cursor = REAL_WORKSPACE_DIR;
+  for (let i = 0; i < segments.length; i++) {
+    cursor = path.join(cursor, segments[i]);
+    if (!fs.existsSync(cursor)) {
+      return { status: 404, error: "Not Found" };
+    }
+    const st = fs.lstatSync(cursor);
+    if (st.isSymbolicLink()) {
+      return { status: 403, error: "Forbidden" };
+    }
+    if (i < segments.length - 1 && !st.isDirectory()) {
+      return { status: 404, error: "Not Found" };
+    }
+    if (i === segments.length - 1 && !st.isFile()) {
+      return { status: 403, error: "Forbidden" };
+    }
+  }
+
+  const realTarget = fs.realpathSync(cursor);
+  const expectedTarget = path.join(REAL_WORKSPACE_DIR, ...segments);
+  if (!isPathInsideBase(realTarget, REAL_WORKSPACE_DIR) || normalizeFsPath(realTarget) !== normalizeFsPath(expectedTarget)) {
+    return { status: 403, error: "Forbidden" };
+  }
+
+  return { status: 200, filePath: realTarget, relPosix };
+}
+
+function applySecurityHeaders(res, isHtml) {
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  if (isHtml) {
+    res.setHeader(
+      "Content-Security-Policy",
+      "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    );
+  }
+}
 
 // Check if winget is available
 function checkWinget(callback) {
@@ -347,6 +435,8 @@ function detectCompiler(callback) {
 }
 
 const server = http.createServer((req, res) => {
+  applySecurityHeaders(res, false);
+
   // 0. Verify actual TCP peer is loopback
   if (!isLoopbackRemoteAddress(req.socket && req.socket.remoteAddress)) {
     res.writeHead(403, { "Content-Type": "application/json" });
@@ -852,51 +942,50 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Static File Serving with strict path containment
-  let reqPath = req.url.split("?")[0];
-  if (reqPath === "/") reqPath = "/index.html";
-
-  const normalizedWorkspace = path.resolve(WORKSPACE_DIR);
-  const safePath = path.resolve(WORKSPACE_DIR, "." + reqPath);
-  if (!safePath.startsWith(normalizedWorkspace + path.sep) && safePath !== normalizedWorkspace) {
-    res.writeHead(403, { "Content-Type": "text/plain" });
-    res.end("Forbidden");
+  // Static File Serving with explicit public-asset allowlist and symlink-free containment
+  const reqPath = req.url.split("?")[0];
+  const staticResolved = resolveSafeStaticFile(reqPath);
+  if (staticResolved.status !== 200) {
+    res.writeHead(staticResolved.status, { "Content-Type": "text/plain" });
+    res.end(staticResolved.error);
     return;
   }
 
-  fs.stat(safePath, (err, stats) => {
-    if (err || !stats.isFile()) {
-      res.writeHead(404);
-      res.end("Not Found");
-      return;
-    }
+  const safePath = staticResolved.filePath;
+  const ext = path.extname(safePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || "application/octet-stream";
+  const isHtml = staticResolved.relPosix === "index.html";
+  applySecurityHeaders(res, isHtml);
 
-    const ext = path.extname(safePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || "application/octet-stream";
-
-    res.writeHead(200, {
-      "Content-Type": contentType,
-      "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
-      "Pragma": "no-cache",
-      "Expires": "0"
-    });
-    if (reqPath === "/index.html") {
-      fs.readFile(safePath, "utf8", (readErr, html) => {
-        if (readErr) {
-          res.writeHead(500);
-          res.end("Internal Server Error");
-          return;
-        }
-        const injected = html.replace(
-          /<meta\s+name=["']quing-api-token["']\s+content=["'][^"']*["']\s*>/i,
-          `<meta name="quing-api-token" content="${API_TOKEN}">`
-        );
-        res.end(injected);
+  if (isHtml) {
+    fs.readFile(safePath, "utf8", (readErr, html) => {
+      if (readErr) {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("Internal Server Error");
+        return;
+      }
+      const injected = html.replace(
+        /<meta\s+name=["']quing-api-token["']\s+content=["'][^"']*["']\s*>/i,
+        `<meta name="quing-api-token" content="${API_TOKEN}">`
+      );
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0"
       });
-      return;
-    }
-    fs.createReadStream(safePath).pipe(res);
+      res.end(injected);
+    });
+    return;
+  }
+
+  res.writeHead(200, {
+    "Content-Type": contentType,
+    "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0"
   });
+  fs.createReadStream(safePath).pipe(res);
 });
 
 process.on("SIGINT", () => {
