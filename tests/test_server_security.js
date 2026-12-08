@@ -624,7 +624,23 @@ function verifyBrowserIsolation() {
     launcherCs.includes("FileAttributes.ReparsePoint"),
     "launcher.cs must verify SHA-256 hashes of extracted payload files and reject reparse points"
   );
-  console.log("[PASS] Browser simulator isolation, CSP, apiPort validation, and launcher hardening verified.");
+
+  const releaseYml = fs.readFileSync(path.join(rootDir, ".github", "workflows", "release.yml"), "utf-8");
+  const ciYml = fs.readFileSync(path.join(rootDir, ".github", "workflows", "ci.yml"), "utf-8");
+  assert(
+    releaseYml.includes("permissions: {}") &&
+    releaseYml.includes("persist-credentials: false") &&
+    releaseYml.includes("actions/attest-build-provenance@") &&
+    !/@v\d+/.test(releaseYml),
+    "release.yml must enforce least-privilege permissions, pin actions by SHA, and generate build provenance"
+  );
+  assert(
+    ciYml.includes("node tests/run.js") &&
+    ciYml.includes("persist-credentials: false") &&
+    !/@v\d+/.test(ciYml),
+    "ci.yml must run node tests/run.js with SHA-pinned actions"
+  );
+  console.log("[PASS] Browser simulator isolation, CSP, apiPort validation, launcher, and workflow hardening verified.");
 }
 
 async function runAll() {
