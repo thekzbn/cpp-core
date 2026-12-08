@@ -14,9 +14,12 @@ class CppSimulator {
     // 1. Attempt Native Execution via Companion Server
     try {
       const apiBase = window.QuingApp && window.QuingApp.apiBase || "http://localhost:8000";
+      const headers = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(true)
+        : { "Content-Type": "application/json" };
       const resp = await fetch(apiBase + "/api/run-cpp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: headers,
         body: JSON.stringify({ code: sourceCode, stdin: inputString })
       });
 

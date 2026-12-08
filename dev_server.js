@@ -5,10 +5,22 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const crypto = require("crypto");
 const { exec, spawn } = require("child_process");
 
-const PORT = Number.parseInt(process.env.QUING_PORT, 10) || 8000;
-const HOST = process.env.QUING_HOST || "127.0.0.1";
+const rawPort = process.env.QUING_PORT;
+const parsedPort = rawPort !== undefined ? Number.parseInt(rawPort, 10) : 8000;
+const PORT = Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 8000;
+let boundPort = PORT;
+
+const rawHost = (process.env.QUING_HOST || "127.0.0.1").trim();
+const ALLOWED_BIND_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+if (!ALLOWED_BIND_HOSTS.has(rawHost.toLowerCase())) {
+  console.error(`[Security Error] Refusing non-loopback bind host "${rawHost}". Companion server must bind to loopback only.`);
+  process.exit(1);
+}
+const HOST = rawHost;
+
 const WORKSPACE_DIR = __dirname;
 const APP_VERSION = process.env.QUING_VERSION || (
   fs.existsSync(path.join(WORKSPACE_DIR, "VERSION"))
@@ -16,27 +28,86 @@ const APP_VERSION = process.env.QUING_VERSION || (
     : "dev"
 );
 
+const envToken = (process.env.QUING_API_TOKEN || "").trim();
+const API_TOKEN = /^[A-Za-z0-9_-]{32,128}$/.test(envToken)
+  ? envToken
+  : crypto.randomBytes(32).toString("hex");
+
 const MAX_PAYLOAD_SIZE = 512 * 1024; // 512 KB
 const MAX_OUTPUT_BUFFER = 512 * 1024; // 512 KB
 
-// Validate whether Host header points strictly to loopback
-function isLoopbackHost(hostHeader) {
-  if (!hostHeader) return false;
-  const hostWithoutPort = hostHeader.replace(/:\d+$/, "").toLowerCase();
-  return hostWithoutPort === "localhost" || hostWithoutPort === "127.0.0.1" || hostWithoutPort === "[::1]";
+function isLoopbackRemoteAddress(addr) {
+  if (!addr) return false;
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
 }
 
-// Validate whether Origin header is an allowed loopback origin
+// Validate whether Host header points strictly to loopback on the active port
+function isLoopbackHost(hostHeader) {
+  if (!hostHeader || typeof hostHeader !== "string") return false;
+  const trimmed = hostHeader.trim().toLowerCase();
+  const ipv6Match = trimmed.match(/^\[::1\](?::(\d{1,5}))?$/);
+  if (ipv6Match) {
+    const portPart = ipv6Match[1];
+    return portPart ? Number(portPart) === boundPort : boundPort === 80;
+  }
+  const ipv4Match = trimmed.match(/^(localhost|127\.0\.0\.1)(?::(\d{1,5}))?$/);
+  if (!ipv4Match) return false;
+  const portPart = ipv4Match[2];
+  return portPart ? Number(portPart) === boundPort : boundPort === 80;
+}
+
+// Validate whether Origin header matches the exact loopback port of this server
 function isAllowedLoopbackOrigin(originHeader) {
-  if (!originHeader) return false;
+  if (!originHeader || originHeader === "null") return false;
   try {
     const parsed = new URL(originHeader);
     const hostname = parsed.hostname.toLowerCase();
     const isLoopback = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
-    return (parsed.protocol === "http:" || parsed.protocol === "https:") && isLoopback;
+    if (!isLoopback || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+      return false;
+    }
+    const effectivePort = parsed.port || (parsed.protocol === "http:" ? "80" : "443");
+    return effectivePort === String(boundPort);
   } catch (_) {
     return false;
   }
+}
+
+function isAuthorizedToken(req) {
+  const provided = req.headers["x-quing-token"];
+  if (typeof provided !== "string" || !provided) return false;
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(API_TOKEN, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function requireAuth(req, res) {
+  if (!isAuthorizedToken(req)) {
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ success: false, error: "Unauthorized: Missing or invalid companion server token." }));
+    return false;
+  }
+  return true;
+}
+
+let runtimeTokenFile = null;
+function writeRuntimeTokenFile(port) {
+  if (process.platform !== "win32" || !process.env.LOCALAPPDATA) return;
+  try {
+    const dir = path.join(process.env.LOCALAPPDATA, "Quing", "C++ Core");
+    fs.mkdirSync(dir, { recursive: true });
+    if (fs.lstatSync(dir).isSymbolicLink()) return;
+    runtimeTokenFile = path.join(dir, `runtime-${port}.json`);
+    fs.writeFileSync(runtimeTokenFile, JSON.stringify({ port, token: API_TOKEN, pid: process.pid }), "utf8");
+  } catch (_) {}
+}
+
+function cleanupRuntimeTokenFile() {
+  if (!runtimeTokenFile) return;
+  try {
+    if (fs.existsSync(runtimeTokenFile)) fs.unlinkSync(runtimeTokenFile);
+  } catch (_) {}
 }
 
 // Safely stream and parse JSON request body with size cap
@@ -177,7 +248,14 @@ function detectCompiler(callback) {
 }
 
 const server = http.createServer((req, res) => {
-  // 1. Host Header Validation (Prevent DNS rebinding)
+  // 0. Verify actual TCP peer is loopback
+  if (!isLoopbackRemoteAddress(req.socket && req.socket.remoteAddress)) {
+    res.writeHead(403, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ success: false, error: "Forbidden: Non-loopback client address rejected." }));
+    return;
+  }
+
+  // 1. Host Header Validation (Prevent DNS rebinding & cross-port confusion)
   if (!isLoopbackHost(req.headers.host)) {
     res.writeHead(400, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: false, error: "Bad Request: Invalid or foreign Host header." }));
@@ -187,19 +265,19 @@ const server = http.createServer((req, res) => {
   const origin = req.headers.origin;
   const isLoopbackOrigin = isAllowedLoopbackOrigin(origin);
 
-  // 2. Reject foreign or null origins on mutating / API calls
+  // 2. Reject foreign, null, or mismatched-port origins
   if (origin && !isLoopbackOrigin) {
     res.writeHead(403, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: false, error: "Forbidden: Cross-origin request denied." }));
     return;
   }
 
-  // 3. Set strict CORS headers only for allowed loopback origins
+  // 3. Set strict CORS headers only for exact-port loopback origins
   if (origin && isLoopbackOrigin) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Quing-Token, X-Quing-Challenge");
   }
 
   if (req.method === "OPTIONS") {
@@ -208,42 +286,52 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // API Endpoint: Simple Status Check (Legacy & fast)
-  if (req.method === "GET" && req.url === "/api/status") {
-    detectCompiler((compilerInfo) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({
-        online: true,
-        appVersion: APP_VERSION,
-        compiler: compilerInfo ? compilerInfo.name : null,
-        compilerDisplay: compilerInfo ? compilerInfo.display : null,
-        compilerVersion: compilerInfo ? compilerInfo.version : null,
-        isPortable: compilerInfo ? compilerInfo.isPortable : false
-      }));
-    });
+  // API Endpoint: Minimal Status Check + HMAC Challenge-Response for Launcher Auth
+  const reqPathOnly = req.url.split("?")[0];
+  if (req.method === "GET" && reqPathOnly === "/api/status") {
+    const challenge = req.headers["x-quing-challenge"];
+    const headers = { "Content-Type": "application/json" };
+    if (typeof challenge === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(challenge)) {
+      headers["X-Quing-Proof"] = crypto.createHmac("sha256", API_TOKEN).update(challenge).digest("hex");
+    }
+    res.writeHead(200, headers);
+    res.end(JSON.stringify({
+      online: true,
+      appVersion: APP_VERSION
+    }));
     return;
   }
 
-  // API Endpoint: Graceful Shutdown
-  if (req.method === "POST" && req.url === "/api/shutdown") {
+  // API Endpoint: Graceful Shutdown (Authenticated)
+  if (req.method === "POST" && reqPathOnly === "/api/shutdown") {
+    if (!requireAuth(req, res)) return;
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: true, message: "Companion server shutting down." }));
+    cleanupRuntimeTokenFile();
     setTimeout(() => {
       process.exit(0);
-    }, 500);
+    }, 250);
     return;
   }
 
-  // API Endpoint: Full System Pipeline Status
-  if (req.method === "GET" && req.url === "/api/system-status") {
+  // API Endpoint: System Pipeline Status (Authenticated, sanitized without local filesystem paths)
+  if (req.method === "GET" && reqPathOnly === "/api/system-status") {
+    if (!requireAuth(req, res)) return;
     detectCompiler((compilerInfo) => {
       detectVsCode((vscodeInfo) => {
         checkWinget((wingetAvailable) => {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({
-            server: { online: true, port: PORT },
-            compiler: compilerInfo,
-            vscode: vscodeInfo,
+            server: { online: true, port: boundPort },
+            compiler: compilerInfo ? {
+              display: compilerInfo.display,
+              version: compilerInfo.version,
+              isPortable: Boolean(compilerInfo.isPortable)
+            } : null,
+            vscode: vscodeInfo ? {
+              installed: Boolean(vscodeInfo.installed),
+              version: vscodeInfo.version
+            } : { installed: false, version: null },
             winget: wingetAvailable
           }));
         });
@@ -252,8 +340,9 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // API Endpoint: Run Setup Actions (Streaming output with duplicate install protection)
-  if (req.method === "POST" && req.url === "/api/setup/action") {
+  // API Endpoint: Run Setup Actions (Authenticated)
+  if (req.method === "POST" && reqPathOnly === "/api/setup/action") {
+    if (!requireAuth(req, res)) return;
     readJsonBody(req, res, (err, payload) => {
       if (err) return;
       try {
@@ -397,8 +486,9 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // API Endpoint: Compile & Run C++ Locally
-  if (req.method === "POST" && req.url === "/api/run-cpp") {
+  // API Endpoint: Compile & Run C++ Locally (Authenticated)
+  if (req.method === "POST" && reqPathOnly === "/api/run-cpp") {
+    if (!requireAuth(req, res)) return;
     readJsonBody(req, res, (err, payload) => {
       if (err) return;
       try {
@@ -447,7 +537,7 @@ const server = http.createServer((req, res) => {
                 success: false,
                 compilerFound: true,
                 compiled: false,
-                compiler: compilerInfo.name,
+                compiler: compilerInfo.display,
                 compilerVersion: compilerInfo.version,
                 output: fullError,
                 exitCode: compileErr.code || 1
@@ -525,7 +615,7 @@ const server = http.createServer((req, res) => {
                 success: !timedOut && (code === 0),
                 compilerFound: true,
                 compiled: true,
-                compiler: compilerInfo.name,
+                compiler: compilerInfo.display,
                 compilerVersion: compilerInfo.version,
                 output: finalOutput,
                 exitCode: timedOut ? 124 : (code ?? 0),
@@ -541,7 +631,7 @@ const server = http.createServer((req, res) => {
                 success: false,
                 compilerFound: true,
                 compiled: true,
-                compiler: compilerInfo.name,
+                compiler: compilerInfo.display,
                 output: `Process execution error: ${err.message}`,
                 exitCode: 1
               }));
@@ -556,8 +646,9 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // API Endpoint: Open in VS Code
-  if (req.method === "POST" && req.url === "/api/open-vscode") {
+  // API Endpoint: Open in VS Code (Authenticated)
+  if (req.method === "POST" && reqPathOnly === "/api/open-vscode") {
+    if (!requireAuth(req, res)) return;
     readJsonBody(req, res, (err, data) => {
       if (err) return;
       try {
@@ -647,14 +738,42 @@ const server = http.createServer((req, res) => {
       "Pragma": "no-cache",
       "Expires": "0"
     });
+    if (reqPath === "/index.html") {
+      fs.readFile(safePath, "utf8", (readErr, html) => {
+        if (readErr) {
+          res.writeHead(500);
+          res.end("Internal Server Error");
+          return;
+        }
+        const injected = html.replace(
+          /<meta\s+name=["']quing-api-token["']\s+content=["'][^"']*["']\s*>/i,
+          `<meta name="quing-api-token" content="${API_TOKEN}">`
+        );
+        res.end(injected);
+      });
+      return;
+    }
     fs.createReadStream(safePath).pipe(res);
   });
 });
 
+process.on("SIGINT", () => {
+  cleanupRuntimeTokenFile();
+  process.exit(0);
+});
+process.on("SIGTERM", () => {
+  cleanupRuntimeTokenFile();
+  process.exit(0);
+});
+process.on("exit", cleanupRuntimeTokenFile);
+
 server.listen(PORT, HOST, () => {
+  boundPort = server.address().port;
+  writeRuntimeTokenFile(boundPort);
   console.log("===========================================================");
   console.log(` Quing learn (learn.quing) — C++ Core Companion Server`);
-  console.log(` http://${HOST}:${PORT}`);
+  console.log(` http://${HOST}:${boundPort}`);
+  console.log(` QUING_READY port=${boundPort}`);
   console.log(` Native C++ compilation & VS Code sync active.`);
   console.log(` Bound securely to loopback (${HOST}).`);
   console.log(` Press Ctrl+C to stop.`);

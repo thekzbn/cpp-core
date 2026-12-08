@@ -21,9 +21,13 @@
           ? AbortSignal.timeout(20000)
           : undefined;
 
+      var headers = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(true)
+        : { "Content-Type": "application/json" };
+
       var resp = await fetch(window.QuingApp.apiBase + "/api/run-cpp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: headers,
         body: JSON.stringify({ code: source, stdin: stdin || "" }),
         signal: signal
       });

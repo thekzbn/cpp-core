@@ -7,39 +7,114 @@ Hardened for secure local execution on loopback.
 """
 
 import os
+import re
 import sys
+import hmac
 import json
 import time
 import shutil
+import atexit
+import hashlib
+import secrets
 import tempfile
 import threading
 import subprocess
 from urllib.parse import urlparse
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 
-PORT = int(os.environ.get("QUING_PORT", 8000))
-HOST = os.environ.get("QUING_HOST", "127.0.0.1")
+raw_port = os.environ.get("QUING_PORT", "8000").strip()
+try:
+    PORT = int(raw_port)
+    if PORT < 0 or PORT > 65535:
+        PORT = 8000
+except ValueError:
+    PORT = 8000
+
+BOUND_PORT = PORT
+
+raw_host = os.environ.get("QUING_HOST", "127.0.0.1").strip()
+if raw_host.lower() not in {"127.0.0.1", "::1", "localhost"}:
+    sys.stderr.write(f'[Security Error] Refusing non-loopback bind host "{raw_host}". Companion server must bind to loopback only.\n')
+    sys.exit(1)
+HOST = raw_host
+
 WORKSPACE_DIR = os.path.dirname(os.path.abspath(__file__))
+VERSION_FILE = os.path.join(WORKSPACE_DIR, "VERSION")
+APP_VERSION = os.environ.get("QUING_VERSION") or (
+    open(VERSION_FILE, "r", encoding="utf-8").read().strip() if os.path.exists(VERSION_FILE) else "dev"
+)
+
+_env_token = os.environ.get("QUING_API_TOKEN", "").strip()
+API_TOKEN = _env_token if re.fullmatch(r"[A-Za-z0-9_-]{32,128}", _env_token) else secrets.token_hex(32)
 
 MAX_PAYLOAD_SIZE = 512 * 1024  # 512 KB
 MAX_OUTPUT_BUFFER = 512 * 1024  # 512 KB
 
+_runtime_token_file = None
+
+def write_runtime_token_file(port):
+    global _runtime_token_file
+    if os.name != "nt":
+        return
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        return
+    try:
+        target_dir = os.path.join(local_app_data, "Quing", "C++ Core")
+        os.makedirs(target_dir, exist_ok=True)
+        if os.path.islink(target_dir):
+            return
+        _runtime_token_file = os.path.join(target_dir, f"runtime-{port}.json")
+        with open(_runtime_token_file, "w", encoding="utf-8") as f:
+            json.dump({"port": port, "token": API_TOKEN, "pid": os.getpid()}, f)
+    except Exception:
+        pass
+
+def cleanup_runtime_token_file():
+    if _runtime_token_file and os.path.exists(_runtime_token_file):
+        try:
+            os.unlink(_runtime_token_file)
+        except Exception:
+            pass
+
+atexit.register(cleanup_runtime_token_file)
+
+def is_loopback_remote_address(addr):
+    return addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
 def is_loopback_host(host_header):
     if not host_header:
         return False
-    host_without_port = host_header.split(":")[0].lower()
-    return host_without_port in ["localhost", "127.0.0.1", "[::1]"]
+    trimmed = host_header.strip().lower()
+    m6 = re.fullmatch(r"\[::1\](?::(\d{1,5}))?", trimmed)
+    if m6:
+        port_part = m6.group(1)
+        return int(port_part) == BOUND_PORT if port_part else BOUND_PORT == 80
+    m4 = re.fullmatch(r"(localhost|127\.0\.0\.1)(?::(\d{1,5}))?", trimmed)
+    if not m4:
+        return False
+    port_part = m4.group(2)
+    return int(port_part) == BOUND_PORT if port_part else BOUND_PORT == 80
 
 def is_allowed_loopback_origin(origin_header):
-    if not origin_header:
+    if not origin_header or origin_header == "null":
         return False
     try:
         parsed = urlparse(origin_header)
         hostname = (parsed.hostname or "").lower()
-        is_loopback = hostname in ["localhost", "127.0.0.1", "::1", "[::1]"]
-        return parsed.scheme in ["http", "https"] and is_loopback
+        is_loopback = hostname in ("localhost", "127.0.0.1", "::1", "[::1]")
+        if not is_loopback or parsed.scheme not in ("http", "https"):
+            return False
+        effective_port = str(parsed.port) if parsed.port else ("80" if parsed.scheme == "http" else "443")
+        return effective_port == str(BOUND_PORT)
     except Exception:
         return False
+
+def is_authorized_token(headers):
+    provided = headers.get("X-Quing-Token") or ""
+    if not provided:
+        return False
+    return hmac.compare_digest(provided, API_TOKEN)
 
 def detect_compiler():
     candidate_cmds = []
@@ -76,7 +151,14 @@ def detect_compiler():
                 res = subprocess.run([found_target, "--version"], capture_output=True, text=True, timeout=3)
                 if res.returncode == 0:
                     version_line = res.stdout.strip().splitlines()[0]
-                    return {"name": f'"{found_target}"' if " " in found_target else found_target, "version": version_line}
+                    is_portable = any(os.path.abspath(found_target) == os.path.abspath(lc) for lc in local_candidates)
+                    if is_portable:
+                        display = "Portable GCC"
+                    elif "clang" in os.path.basename(found_target).lower():
+                        display = "System clang++" if found_target == "clang++" else "LLVM Clang++"
+                    else:
+                        display = "System g++" if found_target == "g++" else "MinGW-w64 GCC"
+                    return {"cmd": found_target, "display": display, "version": version_line, "isPortable": is_portable}
             except Exception:
                 pass
     return None
@@ -86,6 +168,17 @@ class CompanionHandler(SimpleHTTPRequestHandler):
         super().__init__(*args, directory=WORKSPACE_DIR, **kwargs)
 
     def check_security(self):
+        # 0. Verify actual TCP peer is loopback
+        client_ip = self.client_address[0] if self.client_address else ""
+        if not is_loopback_remote_address(client_ip):
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            self.wfile.write(json.dumps({"success": False, "error": "Forbidden: Non-loopback client address rejected."}).encode("utf-8"))
+            return False
+
         # 1. Host Header Validation
         host = self.headers.get("Host", "")
         if not is_loopback_host(host):
@@ -110,47 +203,74 @@ class CompanionHandler(SimpleHTTPRequestHandler):
 
         return True
 
-    def send_json(self, status_code, data):
+    def require_auth(self):
+        if not is_authorized_token(self.headers):
+            self.send_json(401, {"success": False, "error": "Unauthorized: Missing or invalid companion server token."})
+            return False
+        return True
+
+    def send_json(self, status_code, data, extra_headers=None):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         origin = self.headers.get("Origin")
         if origin and is_allowed_loopback_origin(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(json.dumps(data).encode("utf-8"))
 
     def do_OPTIONS(self):
-        origin = self.headers.get("Origin")
-        if origin and not is_allowed_loopback_origin(origin):
-            self.send_response(403)
-            self.end_headers()
+        if not self.check_security():
             return
-
+        origin = self.headers.get("Origin")
         self.send_response(200)
         if origin and is_allowed_loopback_origin(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Quing-Token, X-Quing-Challenge")
         self.end_headers()
 
     def do_GET(self):
         if not self.check_security():
             return
 
-        if self.path == "/api/status":
-            compiler_info = detect_compiler()
-            response = {
+        req_path = self.path.split("?")[0]
+        if req_path == "/api/status":
+            extra = {}
+            challenge = self.headers.get("X-Quing-Challenge", "")
+            if re.fullmatch(r"[A-Za-z0-9_-]{8,128}", challenge):
+                extra["X-Quing-Proof"] = hmac.new(API_TOKEN.encode("utf-8"), challenge.encode("utf-8"), hashlib.sha256).hexdigest()
+            self.send_json(200, {
                 "online": True,
-                "compiler": compiler_info["name"] if compiler_info else None,
-                "compilerVersion": compiler_info["version"] if compiler_info else None
-            }
-            self.send_json(200, response)
+                "appVersion": APP_VERSION
+            }, extra_headers=extra)
+            return
+
+        if req_path == "/api/system-status":
+            if not self.require_auth():
+                return
+            compiler_info = detect_compiler()
+            vscode_cmd = shutil.which("code")
+            self.send_json(200, {
+                "server": {"online": True, "port": BOUND_PORT},
+                "compiler": {
+                    "display": compiler_info["display"],
+                    "version": compiler_info["version"],
+                    "isPortable": compiler_info["isPortable"]
+                } if compiler_info else None,
+                "vscode": {
+                    "installed": bool(vscode_cmd),
+                    "version": "Installed" if vscode_cmd else None
+                },
+                "winget": False
+            })
             return
 
         # Ensure static file serving stays within WORKSPACE_DIR
-        req_path = self.path.split("?")[0]
         if req_path == "/":
             req_path = "/index.html"
         safe_path = os.path.abspath(os.path.join(WORKSPACE_DIR, "." + req_path))
@@ -162,19 +282,47 @@ class CompanionHandler(SimpleHTTPRequestHandler):
             self.wfile.write(b"Forbidden")
             return
 
+        if req_path == "/index.html" and os.path.isfile(safe_path):
+            with open(safe_path, "r", encoding="utf-8") as f:
+                html = f.read()
+            injected = re.sub(
+                r'<meta\s+name=["\']quing-api-token["\']\s+content=["\'][^"\']*["\']\s*>',
+                f'<meta name="quing-api-token" content="{API_TOKEN}">',
+                html,
+                count=1,
+                flags=re.IGNORECASE
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(injected)))
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
+            self.end_headers()
+            self.wfile.write(injected)
+            return
+
         super().do_GET()
 
     def do_POST(self):
         if not self.check_security():
             return
 
-        # Graceful shutdown endpoint
-        if self.path == "/api/shutdown":
+        req_path = self.path.split("?")[0]
+
+        # Graceful shutdown endpoint (Authenticated)
+        if req_path == "/api/shutdown":
+            if not self.require_auth():
+                return
             self.send_json(200, {"success": True, "message": "Companion server shutting down."})
+            cleanup_runtime_token_file()
             def delayed_shutdown():
-                time.sleep(0.5)
+                time.sleep(0.25)
                 os._exit(0)
             threading.Thread(target=delayed_shutdown, daemon=True).start()
+            return
+
+        if not self.require_auth():
             return
 
         content_length = int(self.headers.get("Content-Length", 0))
@@ -189,7 +337,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
 
         post_body = self.rfile.read(content_length)
 
-        if self.path == "/api/run-cpp":
+        if req_path == "/api/run-cpp":
             try:
                 data = json.loads(post_body.decode("utf-8"))
                 code = data.get("code", "")
@@ -208,7 +356,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
                     })
                     return
 
-                compiler = compiler_info["name"]
+                compiler = compiler_info["cmd"]
                 with tempfile.TemporaryDirectory() as tmpdir:
                     src_path = os.path.join(tmpdir, "main.cpp")
                     exe_name = "main.exe" if sys.platform == "win32" else "main.out"
@@ -237,7 +385,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
                             "success": False,
                             "compilerFound": True,
                             "compiled": False,
-                            "compiler": compiler_info["name"],
+                            "compiler": compiler_info["display"],
                             "compilerVersion": compiler_info["version"],
                             "output": err_out,
                             "exitCode": comp_res.returncode
@@ -268,7 +416,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
                             "success": run_res.returncode == 0,
                             "compilerFound": True,
                             "compiled": True,
-                            "compiler": compiler_info["name"],
+                            "compiler": compiler_info["display"],
                             "compilerVersion": compiler_info["version"],
                             "output": combined_output,
                             "exitCode": run_res.returncode,
@@ -279,7 +427,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
                             "success": False,
                             "compilerFound": True,
                             "compiled": True,
-                            "compiler": compiler_info["name"],
+                            "compiler": compiler_info["display"],
                             "output": "[Execution terminated: Process timed out after 8 seconds (check for infinite loops)].",
                             "exitCode": 124,
                             "durationMs": 8000
@@ -291,7 +439,7 @@ class CompanionHandler(SimpleHTTPRequestHandler):
                 self.send_json(500, {"success": False, "error": str(e)})
                 return
 
-        if self.path == "/api/open-vscode":
+        if req_path == "/api/open-vscode":
             try:
                 data = json.loads(post_body.decode("utf-8"))
                 root_dir = data.get("rootDir", "").strip()
@@ -344,19 +492,25 @@ class CompanionHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
 def run():
+    global BOUND_PORT
     server_address = (HOST, PORT)
     httpd = HTTPServer(server_address, CompanionHandler)
+    BOUND_PORT = httpd.server_address[1]
+    write_runtime_token_file(BOUND_PORT)
     print("===========================================================")
     print(" C++ Learning Platform Companion Server running at:")
-    print(f" http://{HOST}:{PORT}")
+    print(f" http://{HOST}:{BOUND_PORT}")
+    print(f" QUING_READY port={BOUND_PORT}")
     print(" Real native C++ compilation (g++/clang++) & VS Code active.")
     print(f" Bound securely to loopback ({HOST}).")
     print(" Press Ctrl+C to stop.")
     print("===========================================================")
+    sys.stdout.flush()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping companion server.")
+        cleanup_runtime_token_file()
         sys.exit(0)
 
 if __name__ == "__main__":

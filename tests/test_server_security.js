@@ -1,10 +1,12 @@
 // tests/test_server_security.js - Zero-dependency security test suite for Companion Servers
 const http = require("http");
-const { spawn } = require("child_process");
+const crypto = require("crypto");
+const { spawn, spawnSync } = require("child_process");
 const path = require("path");
 const assert = require("assert");
 
 const TEST_HOST = "127.0.0.1";
+const TEST_TOKEN = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -57,11 +59,26 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
   console.log(` Testing Security: ${serverName} (Port ${testPort})`);
   console.log(`==================================================`);
 
+  // Verify server refuses non-loopback bind host at startup
+  const badBind = spawnSync(serverCommand, serverArgs, {
+    cwd: path.join(__dirname, ".."),
+    env: Object.assign({}, process.env, {
+      QUING_PORT: String(testPort),
+      QUING_HOST: "0.0.0.0",
+      QUING_API_TOKEN: TEST_TOKEN
+    }),
+    encoding: "utf8",
+    timeout: 5000
+  });
+  assert.notStrictEqual(badBind.status, 0, `${serverName} must refuse non-loopback QUING_HOST=0.0.0.0`);
+  console.log(`[PASS] ${serverName} refused non-loopback bind host (0.0.0.0).`);
+
   const serverProc = spawn(serverCommand, serverArgs, {
     cwd: path.join(__dirname, ".."),
     env: Object.assign({}, process.env, {
       QUING_PORT: String(testPort),
-      QUING_HOST: TEST_HOST
+      QUING_HOST: TEST_HOST,
+      QUING_API_TOKEN: TEST_TOKEN
     }),
     stdio: ["ignore", "pipe", "pipe"]
   });
@@ -142,9 +159,39 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
     assert.strictEqual(foreignHostRes.statusCode, 400, "Foreign Host header must be rejected with 400 Bad Request");
     console.log("[PASS] Foreign Host header rejected with 400 Bad Request.");
 
-    // Test 4: Accept Valid Loopback Origin
-    console.log("[Test 4] Testing acceptance of valid loopback Origin...");
-    const validOriginRes = await makeRequest({
+    // Test 3b: Reject mismatched port in Host header
+    console.log("[Test 3b] Testing rejection of mismatched-port Host header...");
+    const wrongPortHostRes = await makeRequest({
+      host: TEST_HOST,
+      port: testPort,
+      path: "/api/status",
+      method: "GET",
+      headers: {
+        Host: "localhost:9999"
+      }
+    });
+    assert.strictEqual(wrongPortHostRes.statusCode, 400, "Mismatched-port Host header must be rejected with 400");
+    console.log("[PASS] Mismatched-port Host header rejected with 400 Bad Request.");
+
+    // Test 3c: Reject arbitrary localhost port Origin
+    console.log("[Test 3c] Testing rejection of arbitrary localhost port Origin...");
+    const otherPortOriginRes = await makeRequest({
+      host: TEST_HOST,
+      port: testPort,
+      path: "/api/status",
+      method: "GET",
+      headers: {
+        Host: `localhost:${testPort}`,
+        Origin: "http://localhost:31337"
+      }
+    });
+    assert.strictEqual(otherPortOriginRes.statusCode, 403, "Different localhost port Origin must be rejected with 403");
+    assert.strictEqual(otherPortOriginRes.headers["access-control-allow-origin"], undefined, "No ACAO header may be returned for foreign localhost port");
+    console.log("[PASS] Arbitrary localhost port Origin rejected with 403 Forbidden.");
+
+    // Test 3d: Reject unauthenticated API requests & verify HMAC challenge-response
+    console.log("[Test 3d] Testing token authentication and HMAC status proof...");
+    const unauthRunRes = await makeRequest({
       host: TEST_HOST,
       port: testPort,
       path: "/api/run-cpp",
@@ -154,11 +201,43 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
         Origin: `http://localhost:${testPort}`,
         "Content-Type": "application/json"
       }
+    }, JSON.stringify({ code: "int main() {}" }));
+    assert.strictEqual(unauthRunRes.statusCode, 401, "Missing X-Quing-Token must be rejected with 401");
+
+    const challenge = "testchallenge12345";
+    const proofRes = await makeRequest({
+      host: TEST_HOST,
+      port: testPort,
+      path: "/api/status",
+      method: "GET",
+      headers: {
+        Host: `localhost:${testPort}`,
+        "X-Quing-Challenge": challenge
+      }
+    });
+    assert.strictEqual(proofRes.statusCode, 200);
+    const expectedProof = crypto.createHmac("sha256", TEST_TOKEN).update(challenge).digest("hex");
+    assert.strictEqual(proofRes.headers["x-quing-proof"], expectedProof, "Status endpoint must return valid HMAC proof");
+    console.log("[PASS] Token authentication and HMAC status proof verified.");
+
+    // Test 4: Accept Exact-Port Loopback Origin + Valid Token
+    console.log("[Test 4] Testing acceptance of exact-port loopback Origin with token...");
+    const validOriginRes = await makeRequest({
+      host: TEST_HOST,
+      port: testPort,
+      path: "/api/run-cpp",
+      method: "POST",
+      headers: {
+        Host: `localhost:${testPort}`,
+        Origin: `http://localhost:${testPort}`,
+        "X-Quing-Token": TEST_TOKEN,
+        "Content-Type": "application/json"
+      }
     }, JSON.stringify({ code: '#include <iostream>\nint main() { std::cout << "SECURE_OK"; return 0; }' }));
 
-    assert.strictEqual(validOriginRes.statusCode, 200, "Valid loopback origin should receive 200 OK");
+    assert.strictEqual(validOriginRes.statusCode, 200, "Valid loopback origin with token should receive 200 OK");
     assert.strictEqual(validOriginRes.headers["access-control-allow-origin"], `http://localhost:${testPort}`);
-    console.log("[PASS] Valid loopback Origin accepted with exact CORS reflection.");
+    console.log("[PASS] Exact-port loopback Origin accepted with valid token.");
 
     // Test 5: Reject Oversized Body (> 512KB)
     console.log("[Test 5] Testing rejection of oversized request payload (> 512KB)...");
@@ -173,6 +252,7 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
         headers: {
           Host: `localhost:${testPort}`,
           Origin: `http://localhost:${testPort}`,
+          "X-Quing-Token": TEST_TOKEN,
           "Content-Type": "application/json"
         }
       }, oversizedPayload);
@@ -202,6 +282,7 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
       headers: {
         Host: `localhost:${testPort}`,
         Origin: `http://localhost:${testPort}`,
+        "X-Quing-Token": TEST_TOKEN,
         "Content-Type": "application/json"
       }
     }, JSON.stringify({
@@ -238,7 +319,8 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
         method: "POST",
         headers: {
           Host: `localhost:${testPort}`,
-          Origin: `http://localhost:${testPort}`
+          Origin: `http://localhost:${testPort}`,
+          "X-Quing-Token": TEST_TOKEN
         }
       });
     } catch (_) {}

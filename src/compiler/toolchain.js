@@ -37,7 +37,10 @@
   async function checkCompanionServer() {
     var compilerBadge = document.getElementById("compilerBadge");
     try {
-      var resp = await fetch(window.QuingApp.apiBase + "/api/system-status");
+      var authHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(false)
+        : {};
+      var resp = await fetch(window.QuingApp.apiBase + "/api/system-status", { headers: authHeaders });
       if (resp.ok) {
         var data = await resp.json();
 
@@ -107,9 +110,12 @@
     setupTerminalLog.textContent = "Starting " + title + "...\n";
 
     try {
+      var postHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(true)
+        : { "Content-Type": "application/json" };
       var resp = await fetch(window.QuingApp.apiBase + "/api/setup/action", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: postHeaders,
         body: JSON.stringify({ action: actionName })
       });
 
@@ -150,7 +156,10 @@
     if (!isApp || setupCompleted || !firstRunAppDialog) return;
 
     try {
-      var resp = await fetch(window.QuingApp.apiBase + "/api/system-status");
+      var authHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(false)
+        : {};
+      var resp = await fetch(window.QuingApp.apiBase + "/api/system-status", { headers: authHeaders });
       if (resp.ok) {
         var data = await resp.json();
 
@@ -190,9 +199,12 @@
     firstRunTerminalLog.textContent = "Starting " + title + "...\n";
 
     try {
+      var postHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+        ? window.QuingApp.getApiHeaders(true)
+        : { "Content-Type": "application/json" };
       var resp = await fetch(window.QuingApp.apiBase + "/api/setup/action", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: postHeaders,
         body: JSON.stringify({ action: actionName })
       });
 
@@ -208,7 +220,11 @@
       firstRunTerminalStatus.textContent = "Completed";
       firstRunTerminalStatus.className = "terminal-status-success";
       checkCompanionServer();
-      var resp2 = await fetch(window.QuingApp.apiBase + "/api/system-status");
+      var resp2 = await fetch(window.QuingApp.apiBase + "/api/system-status", {
+        headers: window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+          ? window.QuingApp.getApiHeaders(false)
+          : {}
+      });
       if (resp2.ok) {
         var d2 = await resp2.json();
         if (d2.compiler && firstRunCompilerActions) {

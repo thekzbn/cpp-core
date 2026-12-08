@@ -32,7 +32,7 @@ C++ Core is a 58-lesson interactive tutorial that runs in the browser. You write
 
 There is no frontend framework, bundler, or `npm install` requirement. The application is built with HTML, CSS, and JavaScript. Two alternative, zero-dependency companion servers are provided: one in Node.js and one in Python.
 
-**Native execution (recommended).** The companion server receives submitted code, writes it to a temporary directory, compiles it using your installed C++ toolchain, and returns the output to the browser. The compiler is invoked with `-std=c++17 -Wall -O2`. An eight-second watchdog terminates processes that exceed the execution limit. If a compatible compiler cannot be found, the server reports this clearly.
+**Native execution (recommended).** The companion server binds strictly to loopback (`127.0.0.1`), validates exact-port `Host` and `Origin` headers, and authenticates API requests with a per-launch random token (`X-Quing-Token`). It receives submitted code, writes it to a temporary directory, compiles it using your installed C++ toolchain, and returns the output to the browser without exposing local installation paths. The compiler is invoked with `-std=c++17 -Wall -O2`. An eight-second watchdog terminates processes that exceed the execution limit. If a compatible compiler cannot be found, the server reports this clearly.
 
 **Browser simulation.** When the companion server is unavailable, the platform switches automatically to a client-side simulator. It supports straightforward examples but does not reproduce every compiler behaviour. Use native execution when you need to test code against a real C++ compiler.
 

@@ -120,9 +120,12 @@
 
         // 1. Try companion server API first
         try {
+          var postHeaders = window.QuingApp && typeof window.QuingApp.getApiHeaders === "function"
+            ? window.QuingApp.getApiHeaders(true)
+            : { "Content-Type": "application/json" };
           var resp = await fetch(window.QuingApp.apiBase + "/api/open-vscode", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: postHeaders,
             body: JSON.stringify({
               rootDir: storage.workspaceRoot,
               fileName: fileName,
