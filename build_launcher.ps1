@@ -24,6 +24,7 @@ $payloadFiles = @(
     @{ Path = 'app.js'; Name = 'payload.app.js' },
     @{ Path = 'lessons.js'; Name = 'payload.lessons.js' },
     @{ Path = 'simulator.js'; Name = 'payload.simulator.js' },
+    @{ Path = 'src/core/bootstrap.js'; Name = 'payload.src.core.bootstrap.js' },
     @{ Path = 'src/core/storage.js'; Name = 'payload.src.core.storage.js' },
     @{ Path = 'src/core/theme.js'; Name = 'payload.src.core.theme.js' },
     @{ Path = 'src/compiler/native-runner.js'; Name = 'payload.src.compiler.native-runner.js' },

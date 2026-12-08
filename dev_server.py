@@ -321,7 +321,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
         if is_html:
             self.send_header(
                 "Content-Security-Policy",
-                "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://rsms.me https://fonts.googleapis.com; font-src 'self' https://rsms.me https://fonts.gstatic.com data:; img-src 'self' https://cdn.thekzbn.name.ng data:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
             )
 
     def check_security(self):

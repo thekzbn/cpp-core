@@ -63,7 +63,7 @@ class CppSimulator {
                 (interactive.output || (interactive.success ? "" : `Runtime error: ${interactive.error}`))
             };
           }
-          const fallback = this.run(sourceCode, inputString);
+          const fallback = await this.run(sourceCode, inputString);
           return {
             success: fallback.success,
             engine: "fallback-no-compiler",
@@ -76,7 +76,7 @@ class CppSimulator {
     }
 
     // 2. Standalone fallback: Browser simulation engine
-    const fallback = this.run(sourceCode, inputString);
+    const fallback = await this.run(sourceCode, inputString);
     return {
       success: fallback.success,
       engine: "simulation",
@@ -84,12 +84,12 @@ class CppSimulator {
     };
   }
 
-  run(sourceCode, inputString = "") {
+  async run(sourceCode, inputString = "") {
     this.outputBuffer = [];
     const startTime = performance.now();
 
     try {
-      const output = this.executeCpp(sourceCode, inputString);
+      const output = await this.executeCpp(sourceCode, inputString);
       const duration = (performance.now() - startTime).toFixed(2);
 
       let terminalText = output;
@@ -149,7 +149,7 @@ class CppSimulator {
     return tokens;
   }
 
-  executeCpp(sourceCode, inputString, interactive = null) {
+  async executeCpp(sourceCode, inputString, interactive = null) {
     const stdout = [];
     const print = (...args) => {
       stdout.push(args.join(""));
@@ -621,28 +621,208 @@ class CppSimulator {
       : executionBody;
 
     try {
-      const runner = new Function(
-        "__nativePrint",
-        "__readCin",
-        "__readLine",
-        "__ignoreCin",
-        fullScript
-      );
-      if (isInteractive) {
-        const streamPrint = (...args) => {
-          const text = args.join("");
-          stdout.push(text);
-          interactive.onOutput?.(text);
-        };
-        return runner(streamPrint, readCin, readLine, ignoreCin);
-      }
-      runner(print, readCin, readLine, ignoreCin);
-      return stdout.join("");
+      return await this.executeInSandbox(fullScript, {
+        isInteractive,
+        readCin,
+        readLine,
+        ignoreCin,
+        interactive,
+        stdout
+      });
     } catch (evalErr) {
       if (isInteractive) throw evalErr;
       // Fallback for syntax difference or specific simulation
       return this.fallbackRegexRunner(sourceCode, inputString);
     }
+  }
+
+  executeInSandbox(fullScript, opts) {
+    const { isInteractive, readCin, readLine, ignoreCin, interactive, stdout } = opts;
+    if (typeof document === "undefined" || !document.body) {
+      return Promise.reject(new Error("Sandboxed browser execution requires a DOM environment."));
+    }
+
+    const runId = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+    const sandboxHtml = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; connect-src 'none';">
+</head>
+<body>
+<script>
+(function () {
+  var activeRunId = null;
+  var pendingRequests = Object.create(null);
+  var reqCounter = 0;
+
+  function requestParentInput(mode) {
+    return new Promise(function (resolve, reject) {
+      var reqId = ++reqCounter;
+      pendingRequests[reqId] = { resolve: resolve, reject: reject };
+      window.parent.postMessage({ type: "input-request", runId: activeRunId, reqId: reqId, mode: mode }, "*");
+    });
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.source !== window.parent || !event.data || typeof event.data !== "object") return;
+    var data = event.data;
+
+    if (data.type === "input-response" && data.runId === activeRunId) {
+      var pending = pendingRequests[data.reqId];
+      if (pending) {
+        delete pendingRequests[data.reqId];
+        if (data.error) pending.reject(new Error(data.error));
+        else pending.resolve(data.value);
+      }
+      return;
+    }
+
+    if (data.type !== "run" || activeRunId !== null) return;
+    activeRunId = data.runId;
+
+    var __nativePrint = function () {
+      var text = "";
+      for (var i = 0; i < arguments.length; i++) {
+        text += String(arguments[i]);
+      }
+      window.parent.postMessage({ type: "output", runId: activeRunId, text: text }, "*");
+    };
+
+    var __readCin = function () { return requestParentInput("cin"); };
+    var __readLine = function () { return requestParentInput("line"); };
+    var __ignoreCin = function () { return requestParentInput("ignore"); };
+
+    Promise.resolve()
+      .then(function () {
+        var runner = new Function("__nativePrint", "__readCin", "__readLine", "__ignoreCin", data.fullScript);
+        return runner(__nativePrint, __readCin, __readLine, __ignoreCin);
+      })
+      .then(function () {
+        window.parent.postMessage({ type: "done", runId: activeRunId }, "*");
+      })
+      .catch(function (err) {
+        window.parent.postMessage({
+          type: "error",
+          runId: activeRunId,
+          message: err && err.message ? err.message : String(err)
+        }, "*");
+      });
+  });
+
+  window.parent.postMessage({ type: "ready" }, "*");
+})();
+<\/script>
+</body>
+</html>`;
+
+    return new Promise((resolve, reject) => {
+      const iframe = document.createElement("iframe");
+      iframe.setAttribute("sandbox", "allow-scripts");
+      iframe.setAttribute("aria-hidden", "true");
+      iframe.style.display = "none";
+
+      let settled = false;
+      let timer = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        window.removeEventListener("message", onMessage);
+        if (iframe.parentNode) {
+          iframe.parentNode.removeChild(iframe);
+        }
+      };
+
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err) reject(err);
+        else resolve(stdout.join(""));
+      };
+
+      if (!isInteractive) {
+        timer = setTimeout(() => {
+          finish(new Error("Execution timed out (8s limit)"));
+        }, 8000);
+      }
+
+      const onMessage = async (event) => {
+        if (event.source !== iframe.contentWindow || !event.data || typeof event.data !== "object") {
+          return;
+        }
+        const msg = event.data;
+
+        if (msg.type === "ready") {
+          if (iframe.contentWindow) {
+            iframe.contentWindow.postMessage({
+              type: "run",
+              runId: runId,
+              fullScript: fullScript,
+              isInteractive: isInteractive
+            }, "*");
+          }
+          return;
+        }
+
+        if (msg.runId !== runId) return;
+
+        if (msg.type === "output") {
+          const text = String(msg.text || "");
+          stdout.push(text);
+          if (isInteractive && interactive && typeof interactive.onOutput === "function") {
+            interactive.onOutput(text);
+          }
+          return;
+        }
+
+        if (msg.type === "input-request") {
+          try {
+            let value = "";
+            if (msg.mode === "cin") value = await readCin();
+            else if (msg.mode === "line") value = await readLine();
+            else if (msg.mode === "ignore") value = await ignoreCin();
+            if (!settled && iframe.contentWindow) {
+              iframe.contentWindow.postMessage({
+                type: "input-response",
+                runId: runId,
+                reqId: msg.reqId,
+                value: value
+              }, "*");
+            }
+          } catch (inputErr) {
+            if (!settled && iframe.contentWindow) {
+              iframe.contentWindow.postMessage({
+                type: "input-response",
+                runId: runId,
+                reqId: msg.reqId,
+                error: inputErr && inputErr.message ? inputErr.message : String(inputErr)
+              }, "*");
+            }
+          }
+          return;
+        }
+
+        if (msg.type === "done") {
+          finish(null);
+          return;
+        }
+
+        if (msg.type === "error") {
+          finish(new Error(msg.message || "Simulation execution failed"));
+        }
+      };
+
+      window.addEventListener("message", onMessage);
+      iframe.srcdoc = sandboxHtml;
+      document.body.appendChild(iframe);
+    });
   }
 
   async runBankAccountInteractive(readLine, readCin, interactive) {

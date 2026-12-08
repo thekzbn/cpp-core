@@ -413,9 +413,12 @@ async function testServer(serverCommand, serverArgs, serverName, testPort) {
     assert.strictEqual(indexRes.statusCode, 200, "GET / must return 200 OK");
     assert.strictEqual(indexRes.headers["x-frame-options"], "DENY", "X-Frame-Options: DENY must be present");
     assert.strictEqual(indexRes.headers["x-content-type-options"], "nosniff", "X-Content-Type-Options: nosniff must be present");
+    const cspHeader = indexRes.headers["content-security-policy"] || "";
     assert(
-      (indexRes.headers["content-security-policy"] || "").includes("frame-ancestors 'none'"),
-      "HTML response must include frame-ancestors 'none' CSP"
+      cspHeader.includes("frame-ancestors 'none'") &&
+      cspHeader.includes("script-src 'self'") &&
+      !cspHeader.includes("'unsafe-eval'"),
+      "HTML response must include strict CSP with frame-ancestors 'none' and script-src 'self' without unsafe-eval"
     );
 
     const junctionPath = path.join(__dirname, "..", "fonts", "_sec_test_junction");
@@ -520,7 +523,36 @@ async function testSetupHelpers() {
   console.log("[PASS] Portable toolchain SHA-256, archive entry validation, and setup mutex verified.");
 }
 
+function verifyBrowserIsolation() {
+  console.log("\n[Browser Isolation] Verifying sandboxed simulator, CSP, and apiPort validation...");
+  const rootDir = path.join(__dirname, "..");
+  const indexHtml = fs.readFileSync(path.join(rootDir, "index.html"), "utf-8");
+  const bootstrapJs = fs.readFileSync(path.join(rootDir, "src", "core", "bootstrap.js"), "utf-8");
+  const simulatorJs = fs.readFileSync(path.join(rootDir, "simulator.js"), "utf-8");
+
+  assert(!/<script\b(?![^>]*\bsrc=)[^>]*>/i.test(indexHtml), "index.html must not contain inline <script> tags");
+  assert(!/\son(?:error|load|click|submit|change)\s*=/i.test(indexHtml), "index.html must not contain inline event handlers");
+  assert(
+    indexHtml.includes('http-equiv="Content-Security-Policy"') &&
+    indexHtml.includes("script-src 'self'") &&
+    !indexHtml.includes("'unsafe-eval'"),
+    "index.html must enforce a strict Content-Security-Policy without unsafe-eval"
+  );
+  assert(
+    bootstrapJs.includes("parsedPort >= 1 && parsedPort <= 65535"),
+    "src/core/bootstrap.js must strictly validate numeric apiPort"
+  );
+  assert(
+    simulatorJs.includes('setAttribute("sandbox", "allow-scripts")') &&
+    !simulatorJs.includes("allow-same-origin") &&
+    simulatorJs.includes("connect-src 'none'"),
+    "simulator.js must isolate transpiled code in an opaque-origin sandboxed iframe with connect-src 'none'"
+  );
+  console.log("[PASS] Browser simulator isolation, CSP, and apiPort validation verified.");
+}
+
 async function runAll() {
+  verifyBrowserIsolation();
   const nodeServer = path.join(__dirname, "..", "dev_server.js");
   const pyServer = path.join(__dirname, "..", "dev_server.py");
 
