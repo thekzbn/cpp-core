@@ -2,8 +2,22 @@
 
 User-facing changes for each release are recorded here. Versions use
 `MAJOR.MINOR.PATCH.REVISION`, with an optional `-alpha` or `-beta` suffix.
+See [RELEASING.md](RELEASING.md) for what each part means.
+
+## Unreleased
 
 ## 0.2.0.0 - 2026-12-08
+
+### Changed
+
+- The native companion server now rejects quoted and path includes such as `#include "myfile.h"`. Only standard `<header>` includes compile natively.
+- **Open in VS Code** only writes inside `~/cpp_projects` (or `QUING_WORKSPACE_ROOT`). A workspace folder chosen outside it now returns an error, and the default saved workspace is empty instead of `C:\cpp_projects`.
+- Saving over an existing file in VS Code sync now asks for confirmation (`409 Conflict`) instead of replacing it.
+- The Windows launcher starts the companion server on a free port each time instead of port 8000.
+
+### Known issues
+
+- Because the launcher now picks a new port each time, browser storage starts empty on every launch, so completed lessons and preferences do not carry over between launches of `Quing C++ Core.exe`. Starting the server with `node dev_server.js`, `python dev_server.py` or the start scripts still uses port 8000 and keeps progress.
 
 ### Security
 
@@ -81,7 +95,7 @@ User-facing changes for each release are recorded here. Versions use
 
 ### Fixed
 
-- Route all C++ execution — including lessons with `cin` and `getline` — through
+- Route all C++ execution, including lessons with `cin` and `getline`, through
   the native GCC companion server first, instead of defaulting immediately to the
   browser simulator. The simulator is now a true last resort, only engaged when
   the companion server is offline or no compiler is installed.

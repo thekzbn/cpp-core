@@ -1,0 +1,34 @@
+name: Bug report
+description: Something in C++ Core does not work as expected
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: What went wrong, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, browser and how you ran C++ Core
+      placeholder: Windows 11, Chrome 131, Quing C++ Core.exe 0.2.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output or screenshots
+      description: Paste any console output, compiler messages or screenshots.
+      render: text
